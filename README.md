@@ -24,7 +24,7 @@
 | Node | `>=24.9.0`（宿主运行时 24.21.0） |
 | 沙箱 | 默认 `workspace-write`，Windows ACL 后端 |
 | shell 执行器 | `@deepseek-ai/dsh-pwsh-sandbox`（受约束的 PowerShell） |
-| 测试 | 177 个用例（8 个文件：单元 + 集成）全部通过；TypeScript 严格模式编译无错 |
+| 测试 | 196 个用例（8 个文件：单元 + 集成）全部通过；TypeScript 严格模式编译无错 |
 
 本插件依据的宿主契约记录在 [`docs/research/`](docs/research)：工具链路、shell 执行与沙箱、系统
 提示与文件系统意图、Bundle 安装。源码里的宿主接口字段来自这些已核对的契约，而不是凭记忆编写。
@@ -101,8 +101,8 @@ Host 侧的 HTTP 接口注册结果可以在 `dev_policy_status` 里查看：「
 ## 审批卡片（浏览器半侧）
 
 当会话在权限菜单里选中「开发策略审查」时，本插件会用自研的卡片替换原生审批提示，把「为什么
-要确认」讲清楚：工具与命令行、影响的目标路径、命中的规则、是否联网或改动环境、以及可展开的
-完整参数与沙箱信息。
+要确认」讲清楚：工具与命令行、影响的目标路径、命中的规则、是否联网或改动环境、AI 复核结论，
+以及可展开的完整参数与沙箱信息。卡片提供三个动作：允许一次、拒绝、取消当前回合。
 
 - **接管方式**：注册 `conversation.composer` 的 **chain** 条目，`priority: 0`（原生审批是同座位
   的 `priority: 1`）。chain 按 `priority` 升序取第一个 `select` 返回非 `null` 的条目，所以只有
@@ -111,24 +111,31 @@ Host 侧的 HTTP 接口注册结果可以在 `dev_policy_status` 里查看：「
   不注册 `conversation.approval.card` Factory。批准/拒绝直接调用原生对象上的
   `answer('allowed-once')` / `answer('rejected')`，因此宿主审批结果、审计与沙箱约束完全不变。
 - **数据来源**：命令与参数来自 Chat 的工具调用节点（按 `callId` 关联，`argsRaw` 按 JSON 解析并
-  容错）；风险、规则 ID、影响路径、联网/环境标记与沙箱事实来自 Host 已经算好的决策
-  （`GET /dsh-dev-policy-7342/approval?callId=…`），本插件不重新判断一次策略。
-- **交互**：Enter = 允许一次，Esc = 拒绝；带 IME 组合态保护、输入框内不抢键、防重复提交、
-  请求撤销后立即禁用两个按钮、每个待答请求用各自的 `PendingApproval.key` 复位状态。
-- **降级**：卡片自带错误边界，渲染失败时退化为一个只含「允许一次/拒绝」的朴素卡片；
-  `select` 在任何一步读不到会话或权限选择时返回 `null`，由原生 UI 接管。
+  容错）；风险、规则 ID、影响路径、联网/环境标记、沙箱事实与 AI 复核结论来自 Host 已经算好的
+  决策（`GET /dsh-dev-policy-7342/approval?callId=…&sessionId=…`），本插件不重新判断一次策略。
+  该接口要求 `callId` 与 `sessionId` 同时匹配，会话不一致时只回 `found:false`。
+- **交互**：Enter = 允许一次，Esc = 拒绝，「取消当前回合」调用原生 `SessionFace.cancel()`；
+  三个动作共用同一把提交闸门，带 IME 组合态保护、输入框内不抢键、防重复提交、
+  请求撤销后立即禁用全部动作、每个待答请求用各自的 `PendingApproval.key` 复位状态。
+- **AI 复核状态**：发生复核时，摘要里用一行说明「为什么由人接手」（例如
+  「AI 复核：转人工（复核超时）（复核推理超时）」），并多出一个可展开的「AI 复核」分区，
+  展示状态、模型决定、原因码、理由、模型、提示词版本与耗时；没有复核结论时仍如实写
+  「未启用 AI 复核」。
+- **降级**：卡片自带错误边界，渲染失败时退化为一个只含「取消当前回合 / 拒绝 / 允许一次」的
+  朴素卡片，并与常规卡片共用同一把闸门；`select` 在任何一步读不到会话或权限选择时返回 `null`，
+  由原生 UI 接管。
 
 已知限制：
 
 - **崩溃不会自动变回原生卡片。** 宿主 chain 的语义是「胜出条目崩溃就换成空占位」，不会重新选举，
   所以一旦接管，渲染异常由我们自己的错误边界兜住（降级卡片），而不是切回原生 `ApprovalPanel`。
-- **复核状态尚未在卡片上展示。** `aiReview` 字段现在会带脱敏的复核结论（状态、原因码、模型、
-  耗时），但卡片仍在该字段非空时隐藏这一分区；把它渲染成可读状态属于后续的界面工作。已自动结算
-  的请求不会留下待答卡片，因此复核结论主要通过审计、`dev_policy_status` 与设置页查看。
+- **取消是会话级动作。** 按钮只调用宿主原生 `SessionFace.cancel()`，停止的是当前会话的回合；
+  插件不自行构造停止流程，也不额外鉴权，宿主负责记录审批结论与工具结果。
 - **不展示环境变量取值。** 只给「会/不会修改环境变量」的布尔标记；凭据与命令原文不进 Host 侧缓存。
 - **渲染未在浏览器验证。** 当前会话没有页面控制能力，验证到的是：产物形态（classic script）、
   chain 注册与 `priority`、`select` 的全部放行/放弃路径（含生产环境用的 `sessions` 服务解析）、
-  以及「不重复创建审批请求」；卡片的实际观感需要你重启后在真实审批里确认。
+  三个动作的提交互斥与降级路径，以及 AI 复核与「未启用」两种显示分支；卡片的实际观感需要你
+  重启后在真实审批里确认。
 
 ## AI 复核（可选，默认关闭）
 
@@ -185,12 +192,14 @@ Host 侧的 HTTP 接口注册结果可以在 `dev_policy_status` 里查看：「
   `reviewReasonCode`、`reviewReason`、`reviewModel`、`reviewPromptVersion`、
   `reviewDurationMs`、`approvalOutcome`），工具结果再写一条，两者用同一个 `callId` 关联。
   命令原文、用户任务摘录与模型输入都不写审计。
-- **界面。** 审批上下文的 `aiReview` 现在会带脱敏的复核结论；卡片仍然在该字段非空时隐藏
-  这个分区，卡片上的状态展示是后续工作。`dev_policy_status` 与设置页都会显示复核配置、
+- **界面。** 审批上下文里的 `aiReview` 会带脱敏的复核结论；卡片据此显示「转人工（原因）」这类
+  摘要提示，并提供可展开的「AI 复核」分区。`dev_policy_status` 与设置页都会显示复核配置、
   可复核动作与计数。
+- **启停只在可信配置里。** 设置页不提供复核开关：按阶段 4 的验收条件，目标模型评测通过之前，
+  自动批准不能变成界面上的一个按钮；启用要手写 `review` 小节并重启。
 
 已知限制：真实模型输出是否符合协议、人工应答者的真实先后顺序、回合取消与热重载、
-审批详情接口的会话归属，都还需要在 Desktop 里验收（见
+审批详情接口的请求方身份认证，都还需要在 Desktop 里验收（见
 [`docs/auto-approval-design.md`](docs/auto-approval-design.md) 第 6 节）。
 
 ## 配置
@@ -445,6 +454,22 @@ node --experimental-test-isolation=none --test dist/tests/unit/config.test.js di
 让运行器在同一个进程内跑完全部文件。直接 `node dist/tests/unit/config.test.js` 运行单个文件同样
 可行。`npm run build` / `npm test` 等价于上述两条命令（`pretest` 也会先编译）。
 
+### 审批卡片实机验收（可选）
+
+审批卡片的真实点击验收不在 `npm test` 里（需要重启 DSH Desktop）。脚本通过 Chrome DevTools
+Protocol 连接 Desktop 自身的渲染进程，完成允许一次 / 拒绝 / 取消当前回合，并从会话事件日志与
+插件审计里核对原生结论：
+
+```powershell
+npm run acceptance:self-test     # 零 GUI 自检：多帧 zstd、证据抽取、断言生成
+npm run acceptance:discover      # 只读：连接 CDP、列出页面元素、截图
+npm run acceptance:run           # 发送测试提示并点击三个动作（会创建新会话）
+```
+
+运行前必须带 `--remote-debugging-port=9222` 重启 Desktop，并按
+[运行手册](docs/acceptance/approval-card-runbook.md) 检查选择器与证据落盘位置。脚本零依赖，
+不修改仓库；证据默认写入 `.dsh-work/tmp/acceptance/`（已被忽略）。
+
 ## 目录结构
 
 ```
@@ -462,6 +487,7 @@ src/
   audit/           JSONL 审计日志与脱敏
   tools/           只读诊断工具
 config/            默认值 + 三个预设
+scripts/           实机验收脚本（零依赖，不参与构建；见 docs/acceptance/）
 tests/             单元与集成测试
 docs/research/     本插件依据的、已核对的 DSH 契约
 dist/              tsc 输出：dist/src 为入口，dist/tests 为编译后的测试

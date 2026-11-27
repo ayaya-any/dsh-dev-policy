@@ -113,9 +113,12 @@ Host 行为：
 
 保存会让 Host 重新挂载本插件（配置行变更），这是宿主行为，不需要补偿。
 
-## `GET {ROUTE}/approval?callId=…`
+## `GET {ROUTE}/approval?callId=…&sessionId=…`
 
-只读地回一次调用的审批上下文；读不到时返回 `{ "ok": true, "found": false, "callId": "…", "aiReview": null }`。
+只读地回一次调用的审批上下文。**必须同时给出 `callId` 与发起这次调用的 `sessionId`**：Host 缓存里的上下文记录了它所属的会话，两者不一致、或任一项缺失时一律返回
+`{ "ok": true, "found": false, "callId": "…", "aiReview": null }`——不返回任何字段，也不透露这次调用是否存在，因此一个会话读不到另一个会话的审批详情。
+（这是进程内的归属核对，不是身份认证；请求方鉴权仍由宿主的 Web 服务负责。）
+
 存在上下文时返回决策、分析事实、目标、沙箱与 `aiReview`：
 
 ```json
@@ -156,6 +159,9 @@ Host 行为：
 或模型输入。`status` 的取值属于复核关闭词汇（`approved` / `denied` / `human` / `timeout` /
 `cancelled` / `provider-error` / `invalid-response` / `missing-evidence` / `stale` /
 `duplicate-denial`）。
+
+浏览器半侧在卡片摘要里展示「AI 复核：<状态>（<理由>）」，并在可展开的「AI 复核」分区展示上表字段；
+`found: false` 或 `aiReview: null` 时分别显示「无法获取策略详情」与「未启用 AI 复核」。
 
 ## 浏览器半侧
 

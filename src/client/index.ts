@@ -94,6 +94,26 @@ interface ApprovalPending {
   result?: Promise<string>
 }
 
+/** `GET {ROUTE}/approval` 里的脱敏 AI 复核结论；没有发生复核时为 `null`。 */
+interface ApprovalReviewFacts {
+  /** 复核结论：`approved` / `denied` / `human` / 各类回落。 */
+  status: string
+  /** 模型决定；失败路径为空串。 */
+  decision: string
+  /** 受限原因码；失败路径为空串。 */
+  reasonCode: string
+  /** 一句脱敏理由；可能为空。 */
+  reason: string
+  /** 复核模型标识。 */
+  model: string
+  /** 固定提示词版本。 */
+  promptVersion: string
+  /** 推理耗时（毫秒）；未知为 0。 */
+  durationMs: number
+  /** 结算时间（ISO 字符串）。 */
+  at: string
+}
+
 /** `GET {ROUTE}/approval` 归一化之后的事实；缺失字段一律退化成空串/false。 */
 interface ApprovalHostFacts {
   decision: string
@@ -114,8 +134,8 @@ interface ApprovalHostFacts {
   sandboxMode: string
   sandboxEnforcement: string
   recordedAt: string
-  /** `aiReview` 是否带有内容；本插件恒为 `null`，为 `true` 时只隐藏分区、不渲染内容。 */
-  aiReviewPresent: boolean
+  /** AI 复核结论；没有发生复核（或字段不合规）时为 `null`。 */
+  review: ApprovalReviewFacts | null
 }
 
 /** 按 `callId` 关联到的工具调用；参数既可能是 JSON 字符串，也可能已经是对象。 */
@@ -296,6 +316,29 @@ window.__ModuleLoader__.load({
         'approval.recordedAt': '记录时间',
         'approval.callId': '调用标识',
         'approval.aiReview': '未启用 AI 复核',
+        'approval.review': 'AI 复核',
+        'approval.reviewStatus': '复核状态',
+        'approval.reviewApproved': '已自动批准',
+        'approval.reviewDenied': '已自动拒绝',
+        'approval.reviewHuman': '转人工（需要你判断）',
+        'approval.reviewTimeout': '转人工（复核超时）',
+        'approval.reviewCancelled': '转人工（复核已取消）',
+        'approval.reviewProviderError': '转人工（复核服务不可用）',
+        'approval.reviewInvalid': '转人工（复核输出不合规）',
+        'approval.reviewMissingEvidence': '转人工（证据不足）',
+        'approval.reviewStale': '转人工（请求事实已变化）',
+        'approval.reviewDuplicate': '沿用此前的复核拒绝',
+        'approval.reviewDecision': '模型决定',
+        'approval.decisionApprove': '批准',
+        'approval.decisionDeny': '拒绝',
+        'approval.decisionHuman': '转人工',
+        'approval.reviewReasonCode': '原因码',
+        'approval.reviewReason': '理由',
+        'approval.reviewModel': '模型',
+        'approval.reviewPromptVersion': '提示词版本',
+        'approval.reviewDuration': '耗时',
+        'approval.reviewNotice': 'AI 复核：{status}',
+        'approval.reviewNoticeReason': 'AI 复核：{status}（{reason}）',
         'approval.allowOnce': '允许一次',
         'approval.reject': '拒绝',
         'approval.cancelTurn': '取消当前回合',
@@ -380,6 +423,29 @@ window.__ModuleLoader__.load({
         'approval.recordedAt': 'Recorded at',
         'approval.callId': 'Call ID',
         'approval.aiReview': 'AI review is not enabled',
+        'approval.review': 'AI review',
+        'approval.reviewStatus': 'Review status',
+        'approval.reviewApproved': 'Approved automatically',
+        'approval.reviewDenied': 'Rejected automatically',
+        'approval.reviewHuman': 'Deferred to you (needs your judgement)',
+        'approval.reviewTimeout': 'Deferred to you (review timed out)',
+        'approval.reviewCancelled': 'Deferred to you (review was cancelled)',
+        'approval.reviewProviderError': 'Deferred to you (review service unavailable)',
+        'approval.reviewInvalid': 'Deferred to you (review output was invalid)',
+        'approval.reviewMissingEvidence': 'Deferred to you (insufficient evidence)',
+        'approval.reviewStale': 'Deferred to you (request facts changed)',
+        'approval.reviewDuplicate': 'Reused the earlier review denial',
+        'approval.reviewDecision': 'Reviewer decision',
+        'approval.decisionApprove': 'Approve',
+        'approval.decisionDeny': 'Deny',
+        'approval.decisionHuman': 'Hand back',
+        'approval.reviewReasonCode': 'Reason code',
+        'approval.reviewReason': 'Reason',
+        'approval.reviewModel': 'Model',
+        'approval.reviewPromptVersion': 'Prompt version',
+        'approval.reviewDuration': 'Duration',
+        'approval.reviewNotice': 'AI review: {status}',
+        'approval.reviewNoticeReason': 'AI review: {status} ({reason})',
         'approval.allowOnce': 'Allow once',
         'approval.reject': 'Reject',
         'approval.cancelTurn': 'Cancel current turn',
@@ -1459,10 +1525,35 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * 把 Host 给的 `aiReview` 收窄成界面事实。
+     *
+     * 只认固定的八个字段、只做类型与长度收窄，**不推断**任何缺失内容：没有 `status`
+     * 或者根本不是映射时返回 `null`，卡片据此隐藏复核分区。任何字段异常都不会抛错。
+     */
+    function approvalReviewOf(value: any): ApprovalReviewFacts | null {
+      if (value === null || value === undefined || typeof value !== 'object' || Array.isArray(value)) return null
+      const status: string = approvalText(value.status, 40)
+      if (status === '') return null
+      const duration: number = typeof value.durationMs === 'number' && Number.isFinite(value.durationMs) && value.durationMs >= 0
+        ? Math.round(value.durationMs)
+        : 0
+      return {
+        status: status,
+        decision: approvalText(value.decision, 20),
+        reasonCode: approvalText(value.reasonCode, 60),
+        reason: approvalText(value.reason, 200),
+        model: approvalText(value.model, 120),
+        promptVersion: approvalText(value.promptVersion, 60),
+        durationMs: duration,
+        at: approvalText(value.at, 40),
+      }
+    }
+
+    /**
      * 把 `GET {ROUTE}/approval` 的响应体裁剪成界面用的事实。
      *
      * 只读已知字段、只做类型收窄，**不推断**任何缺失内容：Host 没给的字段就留空，
-     * 界面据此隐藏对应行。`aiReview` 的内容一个字符都不渲染，只记录它是否存在。
+     * 界面据此隐藏对应行。
      */
     function hostFactsOf(body: any): ApprovalHostFacts {
       const source: any = body !== null && body !== undefined && typeof body === 'object' ? body : {}
@@ -1488,7 +1579,7 @@ window.__ModuleLoader__.load({
         sandboxMode: approvalText(sandbox.mode, 40),
         sandboxEnforcement: approvalText(sandbox.enforcement, 40),
         recordedAt: approvalText(source.recordedAt, 40),
-        aiReviewPresent: source.aiReview !== null && source.aiReview !== undefined,
+        review: approvalReviewOf(source.aiReview),
       }
     }
 
@@ -1648,6 +1739,54 @@ window.__ModuleLoader__.load({
       if (outcome === 'allowed-once') return tr('approval.settledAllowed')
       if (outcome === 'rejected') return tr('approval.settledRejected')
       return tr('approval.settledElsewhere')
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* 审批卡片：AI 复核状态文案                                            */
+    /* ------------------------------------------------------------------ */
+
+    /** 复核状态的文案键；未知状态返回空串（界面回退显示原始状态码）。 */
+    function reviewStatusKey(status: string): string {
+      if (status === 'approved') return 'approval.reviewApproved'
+      if (status === 'denied') return 'approval.reviewDenied'
+      if (status === 'human') return 'approval.reviewHuman'
+      if (status === 'timeout') return 'approval.reviewTimeout'
+      if (status === 'cancelled') return 'approval.reviewCancelled'
+      if (status === 'provider-error') return 'approval.reviewProviderError'
+      if (status === 'invalid-response') return 'approval.reviewInvalid'
+      if (status === 'missing-evidence') return 'approval.reviewMissingEvidence'
+      if (status === 'stale') return 'approval.reviewStale'
+      if (status === 'duplicate-denial') return 'approval.reviewDuplicate'
+      return ''
+    }
+
+    /** 复核状态的可读文案；没有对应词条时原样显示状态码，绝不编造含义。 */
+    function reviewStatusLabel(status: string, tr: ApprovalTranslate): string {
+      const key: string = reviewStatusKey(status)
+      if (key === '') return status
+      const text: string = tr(key)
+      return text === key ? status : text
+    }
+
+    /** 模型决定的可读文案；空决定返回空串。 */
+    function reviewDecisionLabel(decision: string, tr: ApprovalTranslate): string {
+      if (decision === 'approve') return tr('approval.decisionApprove')
+      if (decision === 'deny') return tr('approval.decisionDeny')
+      if (decision === 'human') return tr('approval.decisionHuman')
+      return ''
+    }
+
+    /**
+     * 摘要区的一行复核提示：只说「这次复核给出了什么结论、为什么由人接手」。
+     *
+     * 没有复核结论时返回空串；`reason` 会先截断，避免长文本撑破卡片。
+     */
+    function reviewNoticeOf(host: ApprovalHostFacts | null, tr: ApprovalTranslate): string {
+      const review: ApprovalReviewFacts | null = host === null ? null : host.review
+      if (review === null) return ''
+      const status: string = reviewStatusLabel(review.status, tr)
+      if (review.reason === '') return tr('approval.reviewNotice', { status: status })
+      return tr('approval.reviewNoticeReason', { status: status, reason: approvalText(review.reason, 120) })
     }
 
     /** 卡片当前的阶段文案（头部副标题与底部状态共用）。 */
@@ -2036,6 +2175,11 @@ window.__ModuleLoader__.load({
       } else if (context.hostStatus === 'missing' || context.hostStatus === 'error') {
         rows.push(h('p', { key: 'notice', className: 'dshdp-notice' }, t('approval.hostMissing')))
       }
+      // 复核结论（如果有）放在摘要里：用户不必展开详情就能看到「为什么由人来决定」。
+      const reviewNotice: string = reviewNoticeOf(context.host, t)
+      if (reviewNotice !== '') {
+        rows.push(h('p', { key: 'reviewNotice', className: 'dshdp-notice' }, reviewNotice))
+      }
       if (rows.length === 0) return null
       return h('div', { className: 'dshdp-summaryblock' }, rows)
     }
@@ -2152,6 +2296,50 @@ window.__ModuleLoader__.load({
       }, children)
     }
 
+    /**
+     * AI 复核：只展示 Host 已经脱敏并投影过来的结论。
+     *
+     * 字段固定为状态、模型决定、原因码、理由、模型、提示词版本与耗时；没有复核结论时
+     * 整个分区不渲染，也绝不根据缺失字段推断任何结论。
+     */
+    function ApprovalReview(props: any): any {
+      const context: ApprovalContextValue | null = useApprovalContext()
+      if (context === null) return null
+      const t: ApprovalTranslate = context.t
+      const host: ApprovalHostFacts | null = context.host
+      const review: ApprovalReviewFacts | null = host === null ? null : host.review
+      if (review === null) return null
+      const rows: any[] = [
+        detailRow('status', t('approval.reviewStatus'), reviewStatusLabel(review.status, t)),
+      ]
+      const decision: string = reviewDecisionLabel(review.decision, t)
+      if (decision !== '') rows.push(detailRow('decision', t('approval.reviewDecision'), decision))
+      if (review.reasonCode !== '') {
+        rows.push(detailRow('reasonCode', t('approval.reviewReasonCode'),
+          h('code', { key: 'chip', className: 'dshdp-chip' }, review.reasonCode)))
+      }
+      if (review.reason !== '') {
+        rows.push(detailRow('reason', t('approval.reviewReason'), approvalText(review.reason, 200)))
+      }
+      if (review.model !== '') {
+        rows.push(detailRow('model', t('approval.reviewModel'),
+          h('span', { key: 'value', className: 'dshdp-mono' }, review.model)))
+      }
+      if (review.promptVersion !== '') {
+        rows.push(detailRow('prompt', t('approval.reviewPromptVersion'),
+          h('span', { key: 'value', className: 'dshdp-mono' }, review.promptVersion)))
+      }
+      if (review.durationMs > 0) {
+        rows.push(detailRow('duration', t('approval.reviewDuration'), String(review.durationMs) + ' ms'))
+      }
+      return h(Disclosure, {
+        id: 'review',
+        cardId: props.cardId,
+        label: t('approval.review'),
+        hint: reviewStatusLabel(review.status, t),
+      }, rows)
+    }
+
     /** 详情行：标签在上、值在下。 */
     function detailRow(key: string, label: string, value: any): any {
       return h('div', { key: key, className: 'dshdp-row' }, [
@@ -2176,8 +2364,8 @@ window.__ModuleLoader__.load({
     /**
      * 详情：完整参数、操作列表、沙箱、预设、Host 原因码等。
      *
-     * 环境变量只按 Host 给的布尔值写「会修改环境变量」，绝不展示变量名或取值；
-     * `aiReview` 恒为 `null` 时明确写「未启用 AI 复核」，有内容时整段隐藏（不渲染）。
+     * 环境变量只按 Host 给的布尔值写「会修改环境变量」，绝不展示变量名或取值。
+     * 没有 AI 复核结论时明确写「未启用 AI 复核」；有结论时由独立的复核分区展示。
      */
     function ApprovalDetails(props: any): any {
       const context: ApprovalContextValue | null = useApprovalContext()
@@ -2221,7 +2409,7 @@ window.__ModuleLoader__.load({
         if (host.recordedAt !== '') {
           rows.push(detailRow('recordedAt', t('approval.recordedAt'), host.recordedAt))
         }
-        if (host.aiReviewPresent !== true) {
+        if (host.review === null) {
           rows.push(h('p', { key: 'aiReview', className: 'dshdp-empty' }, t('approval.aiReview')))
         }
       }
@@ -2297,6 +2485,7 @@ window.__ModuleLoader__.load({
             h(ApprovalCommand, { key: 'command' }),
             h(ApprovalImpact, { key: 'impact', cardId: cardId }),
             h(ApprovalRisk, { key: 'risk', cardId: cardId }),
+            h(ApprovalReview, { key: 'review', cardId: cardId }),
             h(ApprovalDetails, { key: 'details', cardId: cardId }),
           ]),
           h(ApprovalActions, { key: 'actions' }),
@@ -2455,17 +2644,19 @@ window.__ModuleLoader__.load({
         setError(null)
       }, [pending.key])
 
-      // Host 审批上下文：只在有 callId 时请求，任何失败都只降级为「无法获取策略详情」。
+      // Host 审批上下文：只在同时有 callId 与会话标识时请求，任何失败都只降级为「无法获取策略详情」。
       React.useEffect(function (): any {
         let live: boolean = true
-        if (callId === '') {
+        // 查询必须带会话标识：Host 用它核对审批详情的会话归属，缺了就查不到。
+        if (callId === '' || sessionId === '') {
           setHost(null)
-          setHostStatus('idle')
+          setHostStatus(callId === '' ? 'idle' : 'missing')
           return function (): void { live = false }
         }
         setHost(null)
         setHostStatus('loading')
-        fetch(ROUTE + '/approval?callId=' + encodeURIComponent(callId)).then(normalizeResponse).then(function (result: HttpResponse): void {
+        fetch(ROUTE + '/approval?callId=' + encodeURIComponent(callId)
+          + '&sessionId=' + encodeURIComponent(sessionId)).then(normalizeResponse).then(function (result: HttpResponse): void {
           if (!live) return
           const body: any = result.body
           if (result.ok !== true || body === null || body === undefined || typeof body !== 'object' || body.ok !== true) {
@@ -2486,7 +2677,7 @@ window.__ModuleLoader__.load({
           setHostStatus('error')
         })
         return function (): void { live = false }
-      }, [callId, pending.key])
+      }, [callId, sessionId, pending.key])
 
       // 结算 / 撤销：请求结束时立即禁用全部操作按钮，并把结果显示出来。
       React.useEffect(function (): any {

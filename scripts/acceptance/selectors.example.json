@@ -1,0 +1,18 @@
+{
+  "composer": [
+    "[contenteditable=\"true\"]",
+    "textarea",
+    "[role=\"textbox\"]"
+  ],
+  "newSession": [
+    "[aria-label*=\"新建\"]",
+    "[aria-label*=\"New\"]",
+    "[title*=\"新建\"]",
+    "[title*=\"New chat\"]",
+    "button[data-testid*=\"new\"]"
+  ],
+  "card": [
+    ".dshdp-card[data-approval-key]",
+    ".dshdp-card"
+  ]
+}

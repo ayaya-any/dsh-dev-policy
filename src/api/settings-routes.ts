@@ -405,8 +405,8 @@ function createSettingsHandler(
         return
       }
       if (method === 'GET' && tail === '/approval') {
-        const callId = new URL(req.url ?? '/', 'http://x').searchParams.get('callId') ?? ''
-        writeJson(res, 200, buildApprovalContext(deps, callId))
+        const params = new URL(req.url ?? '/', 'http://x').searchParams
+        writeJson(res, 200, buildApprovalContext(deps, params.get('callId') ?? '', params.get('sessionId') ?? ''))
         return
       }
       if (method === 'POST' && tail === '/settings') {
@@ -428,6 +428,11 @@ function createSettingsHandler(
  * 本函数只做读取与裁剪，**不重新判断**，也不补任何推测出来的结论。取不到上下文时返回
  * `found: false`，调用方据此继续使用原生审批 UI，而不是凭空渲染一张卡片。
  *
+ * 查询必须同时给出 `callId` 与发起审批的 `sessionId`：缓存里的上下文记录了它所属的会话，
+ * 两者不一致、或任一项缺失时一律返回 `found: false`，因此一个会话无法通过该接口读到另一个
+ * 会话的审批详情（设计 §2「审批详情的会话归属」）。这只做进程内的归属核对，不是身份认证；
+ * 真正的请求方鉴权仍由宿主的 Web 服务负责。
+ *
  * 另外说明两处「没有就是没有」：
  *   - `aiReview`：只有真的发生过一次 AI 复核时才有内容，否则为 `null`，界面据此隐藏该
  *     分区；内容只包含脱敏后的状态、原因码与耗时，不含模型输入或命令原文；
@@ -435,18 +440,25 @@ function createSettingsHandler(
  *
  * @param deps 路由依赖
  * @param callId 宿主给这次工具调用的稳定标识
+ * @param sessionId 发起这次调用的会话标识；必须与缓存中记录的会话一致
  * @returns 审批上下文响应体
  */
 export function buildApprovalContext(
   deps: SettingsRouteDeps,
   callId: string,
+  sessionId?: string,
 ): Record<string, any> {
   const empty = { ok: true, found: false, callId, aiReview: null }
   if (typeof callId !== 'string' || callId === '') return empty
+  if (typeof sessionId !== 'string' || sessionId === '') return empty
   const context = typeof deps.runtime?.approvalContextFor === 'function'
     ? deps.runtime.approvalContextFor(callId)
     : null
   if (context === null || typeof context !== 'object') return empty
+  // 会话归属：缓存里的上下文必须能证明它属于查询方，否则按「找不到」处理，
+  // 既不返回字段，也不透露这次调用是否存在。
+  const owner = typeof context.sessionId === 'string' ? context.sessionId : ''
+  if (owner === '' || owner !== sessionId) return empty
   return {
     ok: true,
     found: true,

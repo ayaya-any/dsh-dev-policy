@@ -12,12 +12,13 @@
 | 会话权限 | 安装 Bundle 后可选「开发策略审查」`dev-policy`。预执行闸门按会话选择生效，该预设使用 DSH 的 `workspace-write` 和 `ask`。 | [Bundle 补丁](../cordis.patch.yml) · [会话判定](../src/core/runtime.ts) |
 | 固定规则 | 已实现 `allow` / `ask` / `deny`、三个 Windows 预设、受信任工作区、受保护路径、保守的 PowerShell 静态分析，以及已知工具与参数的分类。 | [策略引擎](../src/policy/engine.ts) · [工具目录](../src/policy/catalog.ts) · [命令分类](../src/policy/classify.ts) · [解析器](../src/parser/powershell.ts) |
 | 受控执行 | `dev_exec` 通过宿主 shell 执行，受管会话在执行前复核命令、配置修订和工作区。已实现工作区内构建、缓存、临时目录和子进程环境设置。 | [执行器](../src/executor/dev-exec.ts) · [目录与环境](../src/environment/dirs.ts) |
-| 人工审批与设置 | 已实现自定义可展开审批卡片、原生单次应答、Host 上下文接口和设置页。仓库测试覆盖客户端注册和选择分支，实际卡片渲染、持久化和审批交互待 Desktop 验收。 | [客户端](../src/client/index.ts) · [Host 路由](../src/api/settings-routes.ts) · [客户端测试](../tests/unit/client-approval.test.ts) |
+| 人工审批与设置 | 已实现自定义可展开审批卡片、原生单次应答、Host 上下文接口和设置页。卡片新增「取消当前回合」，经原生 `SessionFace.cancel()` 停止回合；审批详情接口现在要求 `callId` + `sessionId` 归属一致。 | [客户端](../src/client/index.ts) · [Host 路由](../src/api/settings-routes.ts) · [客户端测试](../tests/unit/client-approval.test.ts) |
 | 诊断、审计和提示 | 已有三个只读工具、JSONL 审计、模型静态约定与运行时状态。宿主审批结论、插件策略结论与复核结论现在带各自的标识分别记录。 | [诊断工具](../src/tools/management.ts) · [审计](../src/audit/log.ts) · [提示词](../src/prompt/sections.ts) |
 | AI Reviewer（阶段 2） | 已实现：确定性资格判定、按 `callId` 的一次性调用快照、固定版本提示词、`ctx.llm.stream` 单次推理、严格输出校验、失败/超时/取消回落、审批上下文脱敏投影，以及复核通过后的 Guard 重新校验。默认关闭；关闭时审批行为与 0.4.0 一致（审计记录多出几个恒为 `null` 的复核字段）。 | [资格判定](../src/review/eligibility.ts) · [提示词](../src/review/prompt.ts) · [输出校验](../src/review/protocol.ts) · [Provider 适配](../src/review/adapter.ts) · [Answerer](../src/review/answerer.ts) · [注册表](../src/review/registry.ts) |
 | 拒绝计数与覆盖（阶段 3） | 已实现每会话/每回合的连续拒绝计数、最近 50 次拒绝窗口、语义等价操作的拒绝复用与预算耗尽后回落人工。**用户发起的一次性覆盖尚未实现**：它依赖真实 Desktop 中的拒绝关联稳定后再开发。 | [注册表](../src/review/registry.ts) · [Answerer](../src/review/answerer.ts) |
+| 联动展示（阶段 4，部分） | 卡片现在展示脱敏的复核状态、原因码、模型与耗时，并在摘要里说明「为什么转人工」；没有复核结论时仍如实写「未启用 AI 复核」。模型评测与打包验收待做。 | [卡片复核分区](../src/client/index.ts) · [客户端测试](../tests/unit/client-approval.test.ts) |
 
-基线核对使用 Node `24.22.3` 执行 `npm test`。Host 与 Client 的 TypeScript 构建通过，8 个测试文件共 **177 项通过**。第一阶段的实机记录见第 6 节，第二阶段的自动化验收记录见第 6 节末。 [测试命令](../package.json) · [集成测试](../tests/integration/plugin.test.ts) · [复核集成测试](../tests/integration/review.test.ts)
+基线核对使用 Node `24.22.3` 执行 `npm test`。Host 与 Client 的 TypeScript 构建通过，8 个测试文件共 **196 项通过**。第一阶段的实机记录见第 6 节，第二阶段的自动化验收记录见第 6 节末。 [测试命令](../package.json) · [集成测试](../tests/integration/plugin.test.ts) · [复核集成测试](../tests/integration/review.test.ts)
 
 ## 2. 当前审批与执行链
 
@@ -39,7 +40,7 @@ DSH 工具管线消费 `ask`，调用原生 Approval Service，再按 Answerer w
 
 依据见 [规则与复合命令](../src/policy/engine.ts) · [Agent 工具限制与 Guard](../src/index.ts) · [审批详情缓存](../src/core/runtime.ts) · [HTTP 投影](../src/api/settings-routes.ts)。
 
-**0.5.0 的状态**：第 1 行的受管原始 shell 提升已实现并有回归测试；第 2 行新增的复核路径会在 Guard 里重新比较分析事实、配置修订、工作区与沙箱模式，变化即拒绝并重新审批；第 3 行的会话归属与鉴权**仍未验证**——因此本次新增的 `aiReview` 投影只包含状态、原因码、模型名、提示词版本与耗时，不含命令原文、用户原话或模型输入，先把暴露面压到最小，鉴权与会话隔离连同卡片展示一起放到阶段 4 验收。
+**0.5.0 的状态**：第 1 行的受管原始 shell 提升已实现并有回归测试；第 2 行新增的复核路径会在 Guard 里重新比较分析事实、配置修订、工作区与沙箱模式，变化即拒绝并重新审批；第 3 行的**会话归属**已按设计要求收口——审批详情接口必须同时给出 `callId` 与 `sessionId`，缓存里的上下文记录了所属会话，不一致或缺失时一律返回 `found: false`（不返回字段、也不透露调用是否存在）。这只做进程内归属核对，**请求方身份认证仍由宿主的 Web 服务负责**，其真实行为仍需 Desktop 验收。`aiReview` 投影只包含状态、原因码、模型名、提示词版本与耗时，不含命令原文、用户原话或模型输入。
 
 ## 3. AI Reviewer 增量设计
 
@@ -107,7 +108,7 @@ DSH 工具管线消费 `ask`，调用原生 Approval Service，再按 Answerer w
 
 人工卡片保留工具、命令、影响范围、规则和沙箱事实，详情展开后展示本机 Chat 工具节点参数。后续只展示与当前原生请求关联的脱敏复核状态、原因和人工接手依据。已自动结算的请求通过审计或只读历史可见。重复提交、撤销、会话切换、不同请求的状态重置以及键盘输入法均纳入验收。审批详情接口继续只读，批准与拒绝经原生对象提交。设置写入继续通过 `configEditor` 更新部署补丁行，受全局 YAML 覆盖的字段在界面标明。 [设置契约](settings-contract.md) · [Host 路由](../src/api/settings-routes.ts)
 
-**0.5.0 的现状**：`GET {ROUTE}/approval?callId=…` 的 `aiReview` 不再是常量 `null`。发生过复核时它返回 `{ status, decision, reasonCode, reason, model, promptVersion, durationMs, at }` 八个脱敏字段；没有复核时保持 `null`。卡片目前**仍然在 `aiReview` 非空时隐藏该分区**（这是 0.4.0 的保守实现），把它渲染成可读状态属于阶段 4 的界面工作。已自动结算的请求不会留下待答卡片，因此复核结论主要通过审计、`dev_policy_status` 与设置页可见。审批详情接口的会话归属校验仍待 Desktop 验收；本次新增字段不含命令原文、模型输入或用户原话，因此没有引入新的泄漏面。
+**0.5.0 的现状**：`GET {ROUTE}/approval` 必须同时给出 `callId` 与 `sessionId`；会话不一致或缺失时返回 `found: false`，因此一个会话读不到另一个会话的审批详情。发生过复核时 `aiReview` 返回 `{ status, decision, reasonCode, reason, model, promptVersion, durationMs, at }` 八个脱敏字段；没有复核时保持 `null`。卡片在复核结论存在时会多出一个「AI 复核」可展开分区（状态、模型决定、原因码、理由、模型、提示词版本、耗时），并在摘要里用一行说明「为什么由人接手」（例如「转人工（复核超时）」）。没有结论时卡片仍如实写「未启用 AI 复核」，绝不根据缺失字段推断结论。已自动结算的请求不会留下待答卡片，因此复核结论主要通过审计、`dev_policy_status` 与设置页查看。身份认证仍由宿主 Web 服务负责，未在本次改动中验证。设置页**不提供**复核开关：阶段 4 的验收条件要求目标模型评测通过后才开放显式启用，因此启停仍然只能改写可信配置。
 
 现有 JSONL 继续记录插件规则与执行结果。后续为 Reviewer 记录关联标识、模型和提示词版本、耗时、结果、原因码及人工接手原因，再关联 DSH `approval/asked`、`approval/decided` 和工具最终结果。严格区分「Reviewer 同意」与「沙箱允许实际执行」。审计使用最小标识、脱敏摘要和有界路径，保持现有轮转与保留机制。验证凭据、环境值、原始命令参数、用户原话和工具输出均在审计及对外传输前按各自的数据范围过滤。 [现有审计实现](../src/audit/log.ts) · [宿主审批事件](research/tools-pipeline.md)
 
@@ -120,7 +121,7 @@ DSH 工具管线消费 `ask`，调用原生 Approval Service，再按 Answerer w
 | 1. 验收并修正人工链路 ✅ | 从 0.4.0 Bundle 安装，核对 Host、Client、配置层和真实审批。修正原始 shell 语义，补齐计划纳入的执行前校验，确认审批详情的会话隔离。 | Desktop 中原生审批、卡片和工具执行能按同一调用核对。硬拒绝、用户拒绝、取消和服务缺失的场景均没有启动工具。 |
 | 2. 验证 Answerer 并接入 Reviewer ✅ | 在同一宿主审批链加入资格判定、调用快照、Provider 适配、输出校验、失败回落和脱敏审计。先测模拟 Provider 和回放，再用目标模型评测。 | 规则放行和硬拒绝的 Reviewer 调用数均为零。仅合格请求可被单次批准，响应晚到或调用变化时无法执行。 |
 | 3. 拒绝计数与一次性覆盖（部分） | 实现回合内去重、拒绝预算和用户发起的限期覆盖，沿用当前硬边界与原生审批。 | 对等操作的重复拒绝可解释。覆盖只能授予精确的一次重试，跨会话和并发重复消费均被拒绝。 |
-| 4. 联动展示与发布 | 补充卡片复核状态、只读诊断、配置文档及模型评测。按 Windows / DSH 版本记录兼容矩阵，从打包产物完成验收。 | 默认人工模式与 0.4.0 行为兼容。目标模型、授权范围、故障处理与记录保留均通过验证后才开放显式启用。 |
+| 4. 联动展示与发布（部分） | 卡片复核状态、只读诊断、审批详情会话归属与配置文档已完成；待做的是目标模型评测、Windows / DSH 版本兼容矩阵与打包产物验收。 | 默认人工模式与 0.4.0 行为兼容。目标模型、授权范围、故障处理与记录保留均通过验证后才开放显式启用。 |
 
 ## 6. 验收矩阵
 
@@ -145,11 +146,11 @@ DSH 工具管线消费 `ask`，调用原生 Approval Service，再按 Answerer w
 | 在卡片上拒绝 | `rejected` | `APPROVAL_REJECTED`，工具未执行。 |
 | 审批待答期间取消当前回合 | `cancelled` | `ABORTED_BEFORE_DISPATCH`，工具未执行，待答卡片撤回。 |
 
-正式审批卡片提供允许一次和拒绝两个操作。取消用例使用限定于该测试会话的临时控件，调用 DSH 的 `SessionFace.cancel()`。验收后已恢复正式客户端产物，并校验其与测试前的产物一致。
+正式审批卡片提供允许一次和拒绝两个操作（0.5.0 起新增「取消当前回合」，证据见第 6 节末的阶段 4 记录）。取消用例使用限定于该测试会话的临时控件，调用 DSH 的 `SessionFace.cancel()`。验收后已恢复正式客户端产物，并校验其与测试前的产物一致。
 
 ### 第二阶段应答器与 Reviewer 的自动化验收
 
-2026-11-27 在同一个工作区里用 Node `24.22.3` 完成。环境事实：DSH `0.2.2-rc.5`（打包版 Desktop）、Profile `desktop`、沙箱 `workspace-write`、Windows ACL 后端（`partial`）。本阶段验收的是**库级与接缝级**行为：真实插件入口、真实配置加载、真实策略引擎、真实资格判定与输出校验，只有模型 Provider 与 `approval/request` waterfall 使用替身。`npm test` 共 **177 项通过**（8 个测试文件）。 [复核单元测试](../tests/unit/review.test.ts) · [复核集成测试](../tests/integration/review.test.ts)
+2026-11-27 在同一个工作区里用 Node `24.22.3` 完成。环境事实：DSH `0.2.2-rc.5`（打包版 Desktop）、Profile `desktop`、沙箱 `workspace-write`、Windows ACL 后端（`partial`）。本阶段验收的是**库级与接缝级**行为：真实插件入口、真实配置加载、真实策略引擎、真实资格判定与输出校验，只有模型 Provider 与 `approval/request` waterfall 使用替身。`npm test` 共 **196 项通过**（8 个测试文件）。 [复核单元测试](../tests/unit/review.test.ts) · [复核集成测试](../tests/integration/review.test.ts)
 
 **宿主接缝核对**（直接阅读 ASAR 内源码，未运行）：
 
@@ -187,7 +188,33 @@ DSH 工具管线消费 `ask`，调用原生 Approval Service，再按 Answerer w
 
 1. 真实 `ctx.llm.stream` 的模型输出是否稳定落在 7 个原因码内，以及目标模型对「授权 / 范围 / 副作用」判据的实际表现（需要目标模型评测）。
 2. 真实 `PendingApproval` 与人工应答者的先后顺序：自动化测试只证明本插件注册在 `prepend` 且人工应答器通过 `next()` 被调用，未证明 Web 转发器在真实进程中不会提前结算。
-3. 回合取消与热重载：替身只能验证 `signal` 已合并与迟到响应被丢弃，真实进程中的 `cancelled`、卡片撤回与重新挂载需要实测。
-4. 审批详情接口的会话归属与鉴权（阶段 1 遗留项）。
-5. 卡片上的复核状态展示（阶段 4）。
+3. 回合取消与热重载：替身只能验证 `signal` 已合并与迟到响应被丢弃，真实进程中的 `cancelled`、卡片撤回与重新挂载需要实测；「取消当前回合」按钮与原生 `approval/decided = cancelled` 的对应关系同样如此。自动化路径见[审批卡片实机验收运行手册](acceptance/approval-card-runbook.md)。
+4. 审批详情的会话归属已改为 `callId + sessionId` 双键核对（不一致即 `found:false`），但**请求方身份认证**仍依赖宿主的 Web 服务，需要在真实进程中确认未授权方拿不到任何审批数据。
+5. ~~卡片上的复核状态展示~~：已完成（摘要提示 + 可展开的 AI 复核分区），已由客户端单元测试覆盖；真实观感仍需与卡片其余部分一起在 Desktop 确认。三个动作（允许一次 / 拒绝 / 取消）的实机核对使用[审批卡片实机验收运行手册](acceptance/approval-card-runbook.md)里的脚本，结果填入上表。
 6. 用户任务摘录依赖 `Session.snapshotEvents()`。该接口在 0.2.2-rc.5 里被标记为 deprecated（随包的 Auto review 也在用），但目前是同步读取完整会话日志的唯一接口。若未来版本移除它，`readTaskExcerpt` 返回 `null`，资格判定失败、复核整体停用并回落到人工——不会放宽任何东西，但需要随之改用新的读取方式。
+
+### 阶段 4 已完成部分的自动化证据
+
+- **卡片复核状态**：客户端把 `aiReview` 收窄成固定的八个字段；有结论时摘要显示「AI 复核：转人工（复核超时）（复核推理超时）」这样的单行说明，并新增可展开分区展示状态、模型决定、原因码、理由、模型、提示词版本与耗时；没有结论或字段畸形（缺 `status`、非映射）时整段不渲染，详情仍如实写「未启用 AI 复核」。客户端单元测试覆盖：正常展示、畸形输入、`found:false`（跨会话）三种情形。
+- **审批详情会话归属**：Host 路由要求 `callId + sessionId`；缓存记录的会话不一致或缺失时只回 `found:false`，不返回任何字段。单元测试覆盖跨会话、缺参、上下文没有 `sessionId` 与正常路径；集成测试覆盖「另一个会话读不到同一次调用，且响应里不含命令文本」。
+- **取消当前回合**：常规卡片与降级卡片都有「取消当前回合」按钮，只调用原生 `SessionFace.cancel()`；提交互斥、失败重试、宿主撤回、迟到结果、绑定替换与键盘行为都有客户端回归测试。实施计划与状态见 [审批卡片取消当前回合实施计划](superpowers/plans/2026-11-27-approval-cancel-turn.md)。
+
+### 第四阶段审批卡片实机验收记录（待填）
+
+自动化验收脚本与运行手册见：
+[审批卡片实机验收运行手册](acceptance/approval-card-runbook.md) ·
+[scripts/acceptance/approval-card.mjs](../scripts/acceptance/approval-card.mjs)。
+
+脚本通过 CDP 连接 Desktop 自身的渲染进程（窗口内已认证），驱动正式卡片完成三个动作，然后从
+`${DSH_HOME}/sessions/**/session.v4.jsonl.zstd`（多帧 zstd，按帧拆分）读取 `approval/asked` /
+`approval/decided` / `tool/result`，并与插件审计交叉核对。**本节必须在真实 Desktop 上运行一次后
+填写**；在填写之前，第 5 条「仍需在真实 Desktop 验收」保持未完成。
+
+| 动作 | 原生审批结论（`approval/decided`） | 工具结果（`tool/result`） | 证据 |
+| --- | --- | --- | --- |
+| 允许一次 | 待填 | 待填（应含 `git version`） | 截图 + `evidence.json` |
+| 拒绝 | 待填 | 待填（`APPROVAL_REJECTED`） | 截图 + `evidence.json` |
+| 取消当前回合 | 待填 | 待填（`ABORTED_BEFORE_DISPATCH` 或 `APPROVAL_CANCELLED`） | 截图 + `evidence.json` |
+
+还需记录：DSH 版本、Profile、测试会话 id、模型、`npm test` 用例数、证据目录路径，以及是否观察到
+「卡片撤回 / 回合停止 / 没有输出 `git version`」。

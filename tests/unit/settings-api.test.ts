@@ -255,22 +255,100 @@ function runtimeWithApproval(context: Record<string, any> | null) {
 }
 
 test('审批上下文：未知 callId 时返回 found:false，绝不编造内容', () => {
-  const runtime = runtimeWithApproval({ callId: 'call-1', decision: 'ask' })
-  const missing = buildApprovalContext({ ctx: fakeCtx(), runtime, version: '0.3.0', logger }, 'call-other')
+  const runtime = runtimeWithApproval({ callId: 'call-1', sessionId: 'session-1', decision: 'ask' })
+  const missing = buildApprovalContext({ ctx: fakeCtx(), runtime, version: '0.5.0', logger }, 'call-other', 'session-1')
   assert.equal(missing.ok, true)
   assert.equal(missing.found, false)
   assert.equal(missing.aiReview, null)
 
-  const blank = buildApprovalContext({ ctx: fakeCtx(), runtime, version: '0.3.0', logger }, '')
+  const blank = buildApprovalContext({ ctx: fakeCtx(), runtime, version: '0.5.0', logger }, '', 'session-1')
   assert.equal(blank.found, false)
 
-  const noService = buildApprovalContext({ ctx: fakeCtx(), runtime: fakeRuntime(), version: '0.3.0', logger }, 'call-1')
+  const noService = buildApprovalContext({ ctx: fakeCtx(), runtime: fakeRuntime(), version: '0.5.0', logger }, 'call-1', 'session-1')
   assert.equal(noService.found, false)
+})
+
+test('审批上下文：会话归属不一致或缺失时按找不到处理', () => {
+  const runtime = runtimeWithApproval({
+    callId: 'call-1',
+    sessionId: 'session-1',
+    decision: 'ask',
+    message: '需要确认',
+    targets: ['src/main.rs'],
+  })
+  const deps = { ctx: fakeCtx(), runtime, version: '0.5.0', logger }
+
+  // 另一个会话读同一个 callId：不返回任何字段，也不透露这次调用是否存在。
+  const other = buildApprovalContext(deps, 'call-1', 'session-2')
+  assert.equal(other.found, false)
+  assert.equal(other.aiReview, null)
+  assert.equal(JSON.stringify(other).includes('src/main.rs'), false)
+
+  // 缺少 sessionId 时同样只返回 found:false。
+  assert.equal(buildApprovalContext(deps, 'call-1').found, false)
+  assert.equal(buildApprovalContext(deps, 'call-1', '').found, false)
+
+  // 上下文没有记录会话时无法证明归属，按找不到处理。
+  const anonymous = runtimeWithApproval({ callId: 'call-3', decision: 'ask' })
+  assert.equal(buildApprovalContext({ ctx: fakeCtx(), runtime: anonymous, version: '0.5.0', logger }, 'call-3', 'session-1').found, false)
+
+  // 会话一致时才返回内容。
+  assert.equal(buildApprovalContext(deps, 'call-1', 'session-1').found, true)
+})
+
+test('审批上下文：会话一致时投影脱敏的复核结论', () => {
+  const runtime = runtimeWithApproval({
+    callId: 'call-1',
+    sessionId: 'session-1',
+    decision: 'ask',
+    aiReview: {
+      status: 'timeout',
+      decision: null,
+      reasonCode: null,
+      reason: '复核推理超时',
+      model: 'deepseek:deepseek-chat',
+      promptVersion: 'dev-policy-review/1',
+      durationMs: 15000,
+      at: '2026-11-27T06:00:00.000Z',
+      // 即使上游多给了字段，投影也只输出固定的八个键。
+      command: 'git commit -m secret',
+    },
+  })
+  const context = buildApprovalContext({ ctx: fakeCtx(), runtime, version: '0.5.0', logger }, 'call-1', 'session-1')
+  assert.equal(context.found, true)
+  assert.deepEqual(context.aiReview, {
+    status: 'timeout',
+    decision: null,
+    reasonCode: null,
+    reason: '复核推理超时',
+    model: 'deepseek:deepseek-chat',
+    promptVersion: 'dev-policy-review/1',
+    durationMs: 15000,
+    at: '2026-11-27T06:00:00.000Z',
+  })
+  assert.equal(JSON.stringify(context).includes('secret'), false, '不得回显命令原文')
+
+  // 没有 status 或根本不是映射时一律为 null，界面据此隐藏分区。
+  const malformed = runtimeWithApproval({
+    callId: 'call-2',
+    sessionId: 'session-1',
+    decision: 'ask',
+    aiReview: { reason: 'no status' },
+  })
+  assert.equal(buildApprovalContext({ ctx: fakeCtx(), runtime: malformed, version: '0.5.0', logger }, 'call-2', 'session-1').aiReview, null)
+  const notObject = runtimeWithApproval({
+    callId: 'call-4',
+    sessionId: 'session-1',
+    decision: 'ask',
+    aiReview: 'boom',
+  })
+  assert.equal(buildApprovalContext({ ctx: fakeCtx(), runtime: notObject, version: '0.5.0', logger }, 'call-4', 'session-1').aiReview, null)
 })
 
 test('审批上下文：直接复用已算好的决策字段', () => {
   const runtime = runtimeWithApproval({
     callId: 'call-1',
+    sessionId: 'session-1',
     decision: 'ask',
     reason: 'preset-default',
     ruleIds: ['local-cargo-build', 'another'],
@@ -292,7 +370,7 @@ test('审批上下文：直接复用已算好的决策字段', () => {
     recordedAt: '2026-11-27T06:00:00.000Z',
   })
 
-  const context = buildApprovalContext({ ctx: fakeCtx(), runtime, version: '0.3.0', logger }, 'call-1')
+  const context = buildApprovalContext({ ctx: fakeCtx(), runtime, version: '0.5.0', logger }, 'call-1', 'session-1')
   assert.equal(context.found, true)
   assert.equal(context.decision, 'ask')
   assert.equal(context.reason, 'preset-default')
@@ -302,19 +380,20 @@ test('审批上下文：直接复用已算好的决策字段', () => {
   assert.deepEqual(context.targets, ['src/main.rs'])
   assert.deepEqual(context.sandbox, { mode: 'workspace-write', enforcement: 'partial' })
   assert.equal(context.escalation, 'untrusted-workspace')
-  assert.equal(context.aiReview, null, '本插件没有 AI Reviewer，必须如实为 null')
+  assert.equal(context.aiReview, null, '没有发生复核时必须如实为 null')
 })
 
 test('审批上下文：不包含环境变量值，只给布尔标记', () => {
   const runtime = runtimeWithApproval({
     callId: 'call-2',
+    sessionId: 'session-1',
     decision: 'deny',
     reason: 'deny-managed-environment',
     modifiesEnvironment: true,
     profile: 'windows-dev',
     sandboxMode: 'workspace-write',
   })
-  const context = buildApprovalContext({ ctx: fakeCtx(), runtime, version: '0.3.0', logger }, 'call-2')
+  const context = buildApprovalContext({ ctx: fakeCtx(), runtime, version: '0.5.0', logger }, 'call-2', 'session-1')
   assert.equal(context.modifiesEnvironment, true)
   // 响应里不允许出现任何环境变量取值字段。
   const keys = Object.keys(context).map((key) => key.toLowerCase())

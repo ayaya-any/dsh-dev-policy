@@ -24,8 +24,13 @@ const require_ = createRequire(import.meta.url)
 /** 产物路径：`dist/tests/unit/*.js` → `dist/client/index.js`。 */
 const CLIENT_ARTIFACT = new URL('../../client/index.js', import.meta.url)
 
-/** 读取并执行客户端产物，返回被 ModuleLoader 捕获的注册。 */
-function loadBundle() {
+/**
+ * 读取并执行客户端产物，返回被 ModuleLoader 捕获的注册。
+ *
+ * `fetchImpl` 默认直接失败：大多数用例只验证接管与动作语义，不需要 Host 数据；
+ * 需要审批详情的用例传入自己的替身。
+ */
+function loadBundle(fetchImpl: any = defaultFetch()) {
   const code = readFileSync(CLIENT_ARTIFACT, 'utf8')
   /** @type {Array<{ id: string, factory: (req: any) => any }>} */
   const registrations: Array<{ id: string; factory: (req: any) => any }> = []
@@ -62,12 +67,38 @@ function loadBundle() {
     console,
     setTimeout,
     clearTimeout,
-    fetch: async () => { throw new Error('测试环境不发起网络请求') },
+    fetch: fetchImpl,
   }
-  sandbox.globalThis = sandbox
-  vm.runInNewContext(code, sandbox, { filename: 'client/index.js' })
+    sandbox.globalThis = sandbox
+    vm.runInNewContext(code, sandbox, { filename: 'client/index.js' })
 
-  return { registrations, styleElements }
+    return { registrations, styleElements }
+}
+
+/** 默认的 `fetch` 替身：测试环境不发起网络请求。 */
+function defaultFetch(): any {
+  return async function (): Promise<any> {
+    throw new Error('测试环境不发起网络请求')
+  }
+}
+
+/** 造一个 JSON 响应替身。 */
+function jsonResponse(body: any): Promise<any> {
+  return Promise.resolve({
+    ok: true,
+    status: 200,
+    json: async () => body,
+  })
+}
+
+/** 造一个记录请求 URL 的 `fetch` 替身。 */
+function fetchRecorder(body: any): { impl: any; urls: string[] } {
+  const urls: string[] = []
+  const impl = function (url: string): Promise<any> {
+    urls.push(url)
+    return jsonResponse(body)
+  }
+  return { impl, urls }
 }
 
 /** 最小 React 替身：只满足工厂在 `apply` 前后用到的表面。 */
@@ -481,8 +512,8 @@ function cancelSessions(sessions: Record<string, any>): any {
 }
 
 /** 用测试 React 构造插件，并返回 composer 座位。 */
-function composerWithServices(services: Record<string, any>, runtime: any): any {
-  const plugin = buildPlugin(runtime.react)
+function composerWithServices(services: Record<string, any>, runtime: any, fetchImpl?: any): any {
+  const plugin = buildPlugin(runtime.react, fetchImpl)
   const { ctx, slotsRegistered } = fakeContext(services)
   plugin.apply(ctx)
   const composer = slotsRegistered.find((entry) => entry.slot === 'conversation.composer')
@@ -1149,6 +1180,110 @@ test('绑定被替换为另一个 SessionFace 时，旧卡片不能对新绑定�
 })
 
 /* ------------------------------------------------------------------ */
+/* AI 复核状态与审批详情的会话归属                                      */
+/* ------------------------------------------------------------------ */
+
+test('AI 复核：摘要说明人工接手依据，分区展示脱敏结论', async () => {
+  const runtime = testRuntime()
+  const { impl } = fetchRecorder({
+    ok: true,
+    found: true,
+    callId: 'call-1',
+    decision: 'ask',
+    message: 'windows-dev 预设要求确认 git-write。',
+    aiReview: {
+      status: 'timeout',
+      decision: null,
+      reasonCode: null,
+      reason: '复核推理超时',
+      model: 'deepseek:deepseek-chat',
+      promptVersion: 'dev-policy-review/1',
+      durationMs: 15000,
+      at: '2026-11-27T08:00:00.000Z',
+    },
+  })
+  const composer = composerWithServices({}, runtime, impl)
+  mountCard(composer, runtime, pendingApproval(), 'session-a')
+  await tick()
+  runtime.flush()
+
+  const summary = textOf(runtime.flush())
+  assert.match(summary, /转人工（复核超时）/, '摘要必须说明复核为什么转人工')
+  assert.match(summary, /复核推理超时/)
+
+  const toggle = buttonsOf(runtime.flush()).find((button: any) => textOf(button).includes('AI 复核'))
+  assert.ok(toggle, '缺少 AI 复核分区入口')
+  toggle.props.onClick()
+  runtime.flush()
+
+  const expanded = textOf(runtime.flush())
+  assert.match(expanded, /dev-policy-review\/1/, '展示固定提示词版本')
+  assert.match(expanded, /deepseek:deepseek-chat/, '展示复核模型')
+  assert.match(expanded, /15000 ms/, '展示推理耗时')
+})
+
+test('AI 复核：没有结论或字段畸形时整段不渲染，详情仍说明未启用', async () => {
+  for (const aiReview of [null, undefined, { reason: '没有 status' }, 'boom', []]) {
+    const runtime = testRuntime()
+    const { impl } = fetchRecorder({ ok: true, found: true, callId: 'call-1', decision: 'ask', aiReview })
+    const composer = composerWithServices({}, runtime, impl)
+    mountCard(composer, runtime, pendingApproval(), 'session-a')
+    await tick()
+    runtime.flush()
+
+    const collapsed = textOf(runtime.flush())
+    assert.equal(collapsed.includes('AI 复核：'), false, '没有结论时不得渲染复核摘要：' + JSON.stringify(aiReview))
+    assert.equal(
+      buttonsOf(runtime.flush()).some((button: any) => textOf(button).includes('AI 复核')),
+      false,
+      '没有结论时不得渲染复核分区',
+    )
+
+    const details = buttonsOf(runtime.flush()).find((button: any) => textOf(button).includes('详情'))
+    assert.ok(details, '缺少详情入口')
+    details.props.onClick()
+    runtime.flush()
+    assert.match(textOf(runtime.flush()), /未启用 AI 复核/, '详情必须如实说明未启用复核')
+  }
+})
+
+test('审批详情查询带会话标识；缺少会话标识时不发起查询', async () => {
+  const runtime = testRuntime()
+  const fetcher = fetchRecorder({ ok: true, found: true, callId: 'call-1', decision: 'ask' })
+  const composer = composerWithServices({}, runtime, fetcher.impl)
+  mountCard(composer, runtime, pendingApproval(), 'session-a')
+  await tick()
+  runtime.flush()
+
+  assert.equal(fetcher.urls.length, 1, '应当查询一次审批详情')
+  assert.match(fetcher.urls[0], /callId=call-1/)
+  assert.match(fetcher.urls[0], /sessionId=session-a/, '必须带上发起审批的会话标识')
+
+  const secondRuntime = testRuntime()
+  const secondFetcher = fetchRecorder({ ok: true, found: true, callId: 'call-1', decision: 'ask' })
+  const secondComposer = composerWithServices({}, secondRuntime, secondFetcher.impl)
+  mountCard(secondComposer, secondRuntime, pendingApproval({ key: 'approval:2' }), '')
+  await tick()
+  secondRuntime.flush()
+
+  assert.equal(secondFetcher.urls.length, 0, '缺少会话标识时不得查询审批详情')
+  assert.match(textOf(secondRuntime.flush()), /无法获取策略详情/)
+})
+
+test('AI 复核：Host 返回 found:false（会话不属于查询方）时不渲染任何复核内容', async () => {
+  const runtime = testRuntime()
+  // Host 对跨会话查询只回 found:false，不带任何字段。
+  const { impl } = fetchRecorder({ ok: true, found: false, callId: 'call-1', aiReview: null })
+  const composer = composerWithServices({}, runtime, impl)
+  mountCard(composer, runtime, pendingApproval(), 'session-a')
+  await tick()
+  runtime.flush()
+
+  assert.match(textOf(runtime.flush()), /无法获取策略详情/)
+  assert.equal(buttonsOf(runtime.flush()).some((button: any) => textOf(button).includes('AI 复核')), false)
+})
+
+/* ------------------------------------------------------------------ */
 
 /** 用给定服务构造插件并返回其 composer select。 */
 function buildPluginWith(services: Record<string, any>): (owner: any) => any {
@@ -1173,8 +1308,8 @@ function composerSelect(): { select: (owner: any) => any } {
 }
 
 /** 读取产物并实例化插件对象；默认仍用最小 React 替身。 */
-function buildPlugin(react: any = fakeReact()): any {
-  const { registrations } = loadBundle()
+function buildPlugin(react: any = fakeReact(), fetchImpl?: any): any {
+  const { registrations } = loadBundle(fetchImpl)
   return registrations[0].factory((name: string) => {
     if (name === 'react') return react
     throw new Error(`未预期的 require(${name})`)

@@ -255,12 +255,18 @@ async function approve(host: ReturnType<typeof createFakeHost>, exec: any, nextO
   return { outcome, nextCalls: state.nextCalls }
 }
 
-/** 读一次审批上下文的 HTTP 投影。 */
-async function approvalContext(host: ReturnType<typeof createFakeHost>, callId: string): Promise<any> {
+/** 读一次审批上下文的 HTTP 投影；默认用测试会话的标识做归属核对。 */
+async function approvalContext(
+  host: ReturnType<typeof createFakeHost>,
+  callId: string,
+  sessionId: string = 'session-1',
+): Promise<any> {
   const route = host.routes.find((candidate) => candidate?.path === '/dsh-dev-policy-7342')
   assert.ok(route, '必须注册设置前缀路由')
   const response = fakeResponse()
-  await route.handler({ url: `/dsh-dev-policy-7342/approval?callId=${encodeURIComponent(callId)}`, method: 'GET' }, response.res)
+  const query = `/dsh-dev-policy-7342/approval?callId=${encodeURIComponent(callId)}`
+    + `&sessionId=${encodeURIComponent(sessionId)}`
+  await route.handler({ url: query, method: 'GET' }, response.res)
   assert.equal(response.res.statusCode, 200)
   return JSON.parse(response.body())
 }
@@ -644,6 +650,22 @@ test('审批上下文在没有发生复核时保持 aiReview 为 null', async ()
   assert.equal(context.found, true)
   assert.equal(context.aiReview, null)
   assert.equal(context.decision, 'ask')
+})
+
+test('审批详情按会话归属：另一个会话读不到同一次调用', async () => {
+  const host = createFakeHost()
+  plugin.apply(host.ctx, rowConfig())
+  const agent = agentStub()
+  const exec = execStub('c-owner', 'git commit -m "fix review"', agent)
+  await gate(host, exec)
+
+  const own = await approvalContext(host, 'c-owner', 'session-1')
+  assert.equal(own.found, true)
+
+  const other = await approvalContext(host, 'c-owner', 'session-2')
+  assert.equal(other.found, false)
+  assert.equal(other.aiReview, null)
+  assert.equal(JSON.stringify(other).includes('fix review'), false, '不得回显其他会话的命令或参数')
 })
 
 /* ------------------------------------------------------------------ */
