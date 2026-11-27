@@ -1,0 +1,53 @@
+# 预设：windows-build
+#
+# 面向长时间的构建与测试。受控的 Git 读取与受信任工作区内的构建保持自动放行；
+# 任何推送本地工作树或远端仓库的操作都被拒绝，依赖操作优先使用现有锁文件或
+# 离线缓存。
+profile: windows-build
+
+profiles:
+  windows-build:
+    timeoutMs: 600000
+    maxTimeoutMs: 600000
+
+    paths:
+      build: '${WORKSPACE}/.dsh-work/build'
+      cache: '${WORKSPACE}/.dsh-work/cache'
+      temp: '${WORKSPACE}/.dsh-work/tmp'
+      config: '${WORKSPACE}/.dsh-work/config'
+      venv: '${WORKSPACE}/.dsh-work/venv'
+
+    behavior:
+      preferExistingLockfiles: true
+      preferOfflineDependencies: true
+      useExistingCmakePresets: true
+
+    shellTools: ask
+
+    operationPolicy:
+      fs-read: allow
+      fs-search: allow
+      fs-write: ask
+      fs-delete: ask
+      fs-move: ask
+      git-read: allow
+      git-add: ask
+      git-branch-create: ask
+      git-write: ask
+      git-remote-read: ask
+      git-remote-write: deny
+      git-hard-reset: deny
+      git-force-clean-with-ignored: deny
+      git-force-push: deny
+      build: allow
+      test: allow
+      dependency-install: ask
+      dependency-restore: ask
+      environment-modify: deny
+      # 这两项在引擎里已经是硬边界；在预设里也明确写出来，避免将来重构时
+      # 悄悄退化成兜底决策。
+      global-install: deny
+      git-global-config: deny
+      # `<tool> --version` / `--help` 只是自证信息。
+      tool-info: allow
+      unknown: ask

@@ -1,0 +1,47 @@
+{
+  "name": "dsh-dev-policy",
+  "version": "0.5.0",
+  "private": true,
+  "type": "module",
+  "description": "为 DeepSeek Harness 的工具调用应用用户自有的 allow/ask/deny 策略，并提供受控的 dev_exec 执行入口与工作区内的构建、缓存和临时目录。",
+  "license": "MIT",
+  "exports": {
+    ".": "./dist/src/index.js",
+    "./client": "./dist/client/index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "dist",
+    "config",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    }
+  },
+  "engines": {
+    "dsh": "^0.2.2-rc.5",
+    "node": ">=24.9.0"
+  },
+  "scripts": {
+    "build": "node node_modules/typescript/bin/tsc -p tsconfig.json && node node_modules/typescript/bin/tsc -p tsconfig.client.json",
+    "build:host": "node node_modules/typescript/bin/tsc -p tsconfig.json",
+    "build:client": "node node_modules/typescript/bin/tsc -p tsconfig.client.json",
+    "typecheck": "node node_modules/typescript/bin/tsc -p tsconfig.json --noEmit",
+    "pretest": "node node_modules/typescript/bin/tsc -p tsconfig.json && node node_modules/typescript/bin/tsc -p tsconfig.client.json",
+    "test": "node --experimental-test-isolation=none --test dist/tests/unit/config.test.js dist/tests/unit/paths.test.js dist/tests/unit/powershell.test.js dist/tests/unit/settings-api.test.js dist/tests/unit/client-approval.test.js dist/tests/unit/review.test.js dist/tests/integration/plugin.test.js dist/tests/integration/review.test.js"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "typescript": "5.9.3"
+  }
+}

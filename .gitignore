@@ -1,0 +1,41 @@
+# dsh-dev-policy 的 Git 忽略规则
+#
+# 原则：只提交源码、随包配置、文档与测试；依赖、构建产物、工作区缓存、
+# 本地日志与机密一律不进入版本库。
+
+# ---- 依赖与构建产物 ----
+node_modules/
+dist/
+
+# ---- dsh-dev-policy 的工作区目录 ----
+# 构建、缓存、临时、venv 与工具配置都由插件在 .dsh-work/ 下创建，
+# 属于本机运行时状态，不是源码。
+.dsh-work/
+
+# ---- 本地日志与审计输出 ----
+# debug.log 是宿主/Electron 的探测输出；审计日志默认写到
+# ${DSH_HOME}/dev-policy/audit，这里再兜一层，防止误配置到工作区。
+debug.log
+*.log
+audit-*.jsonl
+
+# ---- 编辑器与操作系统文件 ----
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---- 本地环境与机密 ----
+# 凭据、令牌与环境变量值永远不进入版本库。
+.env
+.env.*
+*.local
+*.pem
+*.key
+
+# ---- 说明 ----
+# ${WORKSPACE}/.dsh-dev-policy.yaml 是项目级策略文件（只能收紧策略）。
+# 如果项目希望策略随仓库分发，可以显式提交它；本文件不忽略它。

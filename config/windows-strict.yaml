@@ -1,0 +1,53 @@
+# 预设：windows-strict
+#
+# 面向评审。所有变更都需要确认，原始 shell 工具被隐藏，强制走 dev_exec；需要
+# 联网的依赖操作直接拒绝。用于不熟悉的代码库。
+profile: windows-strict
+
+profiles:
+  windows-strict:
+    timeoutMs: 120000
+    maxTimeoutMs: 600000
+
+    paths:
+      build: '${WORKSPACE}/.dsh-work/build'
+      cache: '${WORKSPACE}/.dsh-work/cache'
+      temp: '${WORKSPACE}/.dsh-work/tmp'
+      config: '${WORKSPACE}/.dsh-work/config'
+      venv: '${WORKSPACE}/.dsh-work/venv'
+
+    behavior:
+      preferExistingLockfiles: true
+      preferOfflineDependencies: true
+      useExistingCmakePresets: true
+
+    # 对 Agent 隐藏 pwsh、bash 与持久终端；dev_exec 仍然可用。
+    shellTools: restrict
+
+    operationPolicy:
+      fs-read: allow
+      fs-search: allow
+      fs-write: ask
+      fs-delete: ask
+      fs-move: ask
+      git-read: ask
+      git-add: ask
+      git-branch-create: ask
+      git-write: ask
+      git-remote-read: ask
+      git-remote-write: ask
+      git-hard-reset: deny
+      git-force-clean-with-ignored: deny
+      git-force-push: deny
+      build: ask
+      test: ask
+      dependency-install: ask
+      dependency-restore: ask
+      environment-modify: deny
+      # 这两项在引擎里已经是硬边界；在预设里也明确写出来，避免将来重构时
+      # 悄悄退化成兜底决策。
+      global-install: deny
+      git-global-config: deny
+      # `<tool> --version` / `--help` 只是自证信息。
+      tool-info: allow
+      unknown: ask

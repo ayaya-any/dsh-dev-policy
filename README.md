@@ -1,0 +1,472 @@
+# dsh-dev-policy
+
+一个 DeepSeek Harness（DSH）插件包（Bundle）：对工具执行链路施加用户自有的 **allow / ask / deny**
+策略，并新增一个受控的执行入口 `dev_exec`——在会话工作区沙箱中运行开发命令，使用项目内的构建、
+缓存与临时目录。
+
+- **策略预设** —— `windows-dev`（默认）、`windows-strict`、`windows-build`。
+- **受控执行** —— `dev_exec` 只接受一条静态命令，在启动任何进程之前重新校验决策，并原样返回
+  宿主给出的退出码、超时、取消与沙箱事实。
+- **可选 AI 复核** —— 默认关闭；部署显式配置 Provider/模型后，只对固定的极少数动作（目前是
+  `git commit`）在原生审批链里做一次结构化复核，任何失败都回落人工。
+- **诊断** —— `dev_policy_status`、`dev_policy_explain`、`dev_policy_validate`（均为只读）。
+- **审计** —— 关联的 JSONL 记录写入 `${DSH_HOME}/dev-policy/audit`，机密信息会被脱敏。
+
+插件从不绕过宿主审批，也不会削弱沙箱。`allow` 只表示「本插件没有异议」；宿主审批链与沙箱仍然
+决定最终结果。
+
+## 已验证的兼容性
+
+| 组件 | 已验证取值 |
+| --- | --- |
+| DSH | `@deepseek-ai/dsh` **0.2.2-rc.5**（打包版 Desktop，`app.asar`） |
+| Profile | Windows 上的 `desktop` |
+| Node | `>=24.9.0`（宿主运行时 24.21.0） |
+| 沙箱 | 默认 `workspace-write`，Windows ACL 后端 |
+| shell 执行器 | `@deepseek-ai/dsh-pwsh-sandbox`（受约束的 PowerShell） |
+| 测试 | 177 个用例（8 个文件：单元 + 集成）全部通过；TypeScript 严格模式编译无错 |
+
+本插件依据的宿主契约记录在 [`docs/research/`](docs/research)：工具链路、shell 执行与沙箱、系统
+提示与文件系统意图、Bundle 安装。源码里的宿主接口字段来自这些已核对的契约，而不是凭记忆编写。
+
+## 安装
+
+```powershell
+# 从本目录安装（链接式本地安装；由 DSH 执行，不要自己运行 pnpm）
+dsh plugin --profile desktop add E:\Tools\dsh-dev-policy
+dsh --profile desktop
+```
+
+也可以在 Desktop 应用里操作：**插件** → **添加插件** → 选择本目录。
+
+卸载：在 **插件** 中移除 `dsh-dev-policy` bundle，或执行
+`dsh plugin --profile desktop remove dsh-dev-policy`。
+
+安装后会向该 Profile 的每个会话新增一行插件（`dev-policy`）、一个工具（`dev_exec`，仅在组合出
+可约束进程的 shell 执行器时注册）、三个只读工具，以及一个策略监听器。它**不会**改变已配置的
+沙箱模式或审批应答器。
+
+**改完插件源码后要重启 DSH。** 本地安装链接的是本目录，但 Host 在激活时保留了当时加载的模块
+代际，因此源码改动（包括本 README 的版本）只有在重启、或移除后重新添加插件之后才会生效。
+`dev_policy_status` 会在首行打印正在运行的版本号，这是确认当前生效的是哪一份副本最快的方式。
+
+### 首次使用
+
+如果希望已知项目里的构建与测试免确认，创建 `${DSH_HOME}/dev-policy/config.yaml`：
+
+```yaml
+schemaVersion: 1
+workspace:
+  trustedRoots:
+    - 'E:/Tools/dsh-dev-policy'
+```
+
+没有受信任根时，读取与普通编辑仍然自动放行，但每次构建与测试都会询问——这是安全默认值，
+不是故障。
+
+### 启用审查：输入框下方的权限菜单
+
+插件**安装后默认不接管**工具调用。要让本插件审查模型发起的工具调用，请在会话输入框下方的
+权限选择菜单里选「**开发策略审查**」（内部 key 为 `dev-policy`）。该选项的沙箱模式与审批策略
+和默认的 `workspace-write` 完全一致，所以切换它不改变任何权限，只是把审查交给本插件：
+
+| 权限菜单里的选择 | 谁决定工具调用 |
+| --- | --- |
+| `read-only` / `workspace-write` / `danger-full-access` / `custom` | 宿主的默认链路，本插件完全不介入 |
+| `开发策略审查`（`dev-policy`） | 本插件按下面的预设与规则计算 allow/ask/deny，宿主审批与沙箱仍然生效 |
+
+该选项是按会话记录的：不同会话可以选不同模式，`dev_policy_status` 与设置页面都会显示当前状态。
+
+## 设置页面
+
+插件在 DSH 设置里提供一个自己的子页面（「插件」分区内一页，同时在设置分区里也有一页），
+用于查看和调整部署级策略：
+
+- **策略预设**：`windows-dev` / `windows-strict` / `windows-build` 三选一；
+- **原始 shell 工具**：`ask`（升级为审批）或 `restrict`（对 Agent 隐藏，强制走 `dev_exec`）；
+- **受信任工作区**：一行一个绝对路径，这些目录里的构建与测试可以免确认；
+- **审计**：开或关；
+- 只读信息：当前是否接管、规则条数、审计目录、配置诊断，以及哪些字段被
+  `${DSH_HOME}/dev-policy/config.yaml` 覆盖。
+
+保存通过宿主提供的配置编辑器写进**本插件行的 `config`（部署补丁层）**，因此不需要手改
+`cordis.patch.yml`；保存会让 Host 重新挂载本插件，这是宿主的行为。如果同时存在手写的
+`${DSH_HOME}/dev-policy/config.yaml`，后者的同名项优先级更高，页面会把这类字段标出来。
+没有组合 `configEditor` 的部署里，设置页面是只读的。
+
+Host 侧的 HTTP 接口注册结果可以在 `dev_policy_status` 里查看：「设置接口：已注册 <路径>」或
+「设置接口：未注册（原因）」。页面报「加载设置失败」时先看这一行，就能分清是 Host 没挂上路由
+还是浏览器侧地址不对。
+
+## 审批卡片（浏览器半侧）
+
+当会话在权限菜单里选中「开发策略审查」时，本插件会用自研的卡片替换原生审批提示，把「为什么
+要确认」讲清楚：工具与命令行、影响的目标路径、命中的规则、是否联网或改动环境、以及可展开的
+完整参数与沙箱信息。
+
+- **接管方式**：注册 `conversation.composer` 的 **chain** 条目，`priority: 0`（原生审批是同座位
+  的 `priority: 1`）。chain 按 `priority` 升序取第一个 `select` 返回非 `null` 的条目，所以只有
+  「本会话选中了 dev-policy」且「待答交互是审批」时我们才接管，其余一律 `return null` 交回原生。
+- **复用原生对象**：不新建审批请求、不订阅 `approval/request`、不发布第二个 `PendingApproval`、
+  不注册 `conversation.approval.card` Factory。批准/拒绝直接调用原生对象上的
+  `answer('allowed-once')` / `answer('rejected')`，因此宿主审批结果、审计与沙箱约束完全不变。
+- **数据来源**：命令与参数来自 Chat 的工具调用节点（按 `callId` 关联，`argsRaw` 按 JSON 解析并
+  容错）；风险、规则 ID、影响路径、联网/环境标记与沙箱事实来自 Host 已经算好的决策
+  （`GET /dsh-dev-policy-7342/approval?callId=…`），本插件不重新判断一次策略。
+- **交互**：Enter = 允许一次，Esc = 拒绝；带 IME 组合态保护、输入框内不抢键、防重复提交、
+  请求撤销后立即禁用两个按钮、每个待答请求用各自的 `PendingApproval.key` 复位状态。
+- **降级**：卡片自带错误边界，渲染失败时退化为一个只含「允许一次/拒绝」的朴素卡片；
+  `select` 在任何一步读不到会话或权限选择时返回 `null`，由原生 UI 接管。
+
+已知限制：
+
+- **崩溃不会自动变回原生卡片。** 宿主 chain 的语义是「胜出条目崩溃就换成空占位」，不会重新选举，
+  所以一旦接管，渲染异常由我们自己的错误边界兜住（降级卡片），而不是切回原生 `ApprovalPanel`。
+- **复核状态尚未在卡片上展示。** `aiReview` 字段现在会带脱敏的复核结论（状态、原因码、模型、
+  耗时），但卡片仍在该字段非空时隐藏这一分区；把它渲染成可读状态属于后续的界面工作。已自动结算
+  的请求不会留下待答卡片，因此复核结论主要通过审计、`dev_policy_status` 与设置页查看。
+- **不展示环境变量取值。** 只给「会/不会修改环境变量」的布尔标记；凭据与命令原文不进 Host 侧缓存。
+- **渲染未在浏览器验证。** 当前会话没有页面控制能力，验证到的是：产物形态（classic script）、
+  chain 注册与 `priority`、`select` 的全部放行/放弃路径（含生产环境用的 `sessions` 服务解析）、
+  以及「不重复创建审批请求」；卡片的实际观感需要你重启后在真实审批里确认。
+
+## AI 复核（可选，默认关闭）
+
+0.5.0 在宿主原生的 `approval/request` waterfall 上接入一个可选的 Reviewer。它**只判断
+一小部分已经进入原生审批的请求**，不改变规则、不绕过宿主审批，也不放宽沙箱：批准等价于
+「替用户点了允许一次」，之后仍然要经过宿主的 Guard 与沙箱。
+
+默认 `review.enabled: false`，每一次 `ask` 都交给人工，审批行为与 0.4.0 完全一致（审计记录会多出
+几个恒为 `null` 的复核字段）。启用需要同时满足四个条件：
+
+1. 可信配置里设置 `review.enabled: true` 与 `review.mode: approve-for-me`；
+2. 配置 `review.provider` 与 `review.model`（`ctx.llm` 必须可用）；
+3. `review.operations` 非空（目前只能写 `git-write`）；
+4. 会话在权限菜单里选中「开发策略审查」。
+
+**首批可复核动作只有 `git commit`。** 这是代码里固定的白名单（程序 `git`、子命令
+`commit`、操作 `git-write`）：目标可判定、不联网、不改写历史。分类器把 `rebase`、
+`filter-branch`、`reset`、`clean` 等也归入 `git-write`，但它们不在白名单里，仍然需要
+人工确认。配置只能从这份白名单里移除操作，不能新增；项目层的同类改动会被判为违规。
+
+资格判定的顺序是固定的，任何一步不成立都只写一条诊断原因并回到原生人工应答：
+
+| 检查 | 要求 |
+| --- | --- |
+| 部署 | 已启用、模式为 `approve-for-me`、Provider/模型齐备、`ctx.llm` 可用、配置未降级 |
+| 请求来源 | 只处理 `dev_exec`，且必须是本插件把宿主 `allow` 提升为 `ask` 的那一次 |
+| 动作 | 单条静态命令、可解析、非复合、无变量、不联网、不改受管环境、命中白名单 |
+| 环境 | 受信任工作区、`workspace-write` 沙箱、所有目标都在工作区内（≤16 个） |
+| 授权证据 | 能读到最近一条直接用户指令的摘录；命令不疑似包含机密 |
+| 预算 | 本回合未因连续拒绝耗尽复核预算 |
+
+子 Agent 会话不在首批范围内：它们的「用户消息」由父模型撰写，读不到用户原话，因此同样转人工。
+
+模型只返回 `{ decision, reasonCode, reason }` 三个字段：`decision` ∈ `approve|deny|human`，
+`reasonCode` 是 7 个受限值之一，`reason` ≤ 200 字符。代码块、前后说明、重复/多余键、
+决定与原因码不匹配、超长理由都算非法响应。
+
+| 情形 | 结果 |
+| --- | --- |
+| 模型批准，且等待期间事实未变 | `allowed-once`；不再打扰人工 |
+| 模型拒绝 | `rejected`；同一回合内等价的第二个请求直接复用拒绝，不再推理 |
+| 模型要求人工 / 超时 / Provider 错误 / 非法输出 / 快照过期 / 事实变化 / 无 Provider | `next()`：交回原生人工应答；没有应答者时沿用宿主的 `unavailable` |
+| 宿主取消 | `cancelled`（宿主审批服务的原生语义），迟到的模型输出只进审计 |
+
+其它保证：
+
+- **每个请求最多推理一次。** 闸门按 `sessionId + callId` 记录一次快照，Answerer 原子取用；
+  标识缺失、工具/agent 不匹配或快照过期都直接转人工。
+- **复核通过后仍要过 Guard。** 进入分发前重新读取配置修订、会话选择、工作区、沙箱模式，
+  并比较当前命令的分析事实；任一变化就以 `DEV_POLICY_REVIEW_STALE_*` 结束该次调用。
+- **拒绝预算。** 每会话按回合统计：连续 3 次拒绝，或最近 50 次复核里累计 10 次拒绝后，
+  本回合剩余请求改为人工应答。取消、超时与失败分别记录，不计入拒绝。
+- **审计。** 复核会先写一条 `outcome: "review"` 的记录（`reviewOutcome`、`reviewDecision`、
+  `reviewReasonCode`、`reviewReason`、`reviewModel`、`reviewPromptVersion`、
+  `reviewDurationMs`、`approvalOutcome`），工具结果再写一条，两者用同一个 `callId` 关联。
+  命令原文、用户任务摘录与模型输入都不写审计。
+- **界面。** 审批上下文的 `aiReview` 现在会带脱敏的复核结论；卡片仍然在该字段非空时隐藏
+  这个分区，卡片上的状态展示是后续工作。`dev_policy_status` 与设置页都会显示复核配置、
+  可复核动作与计数。
+
+已知限制：真实模型输出是否符合协议、人工应答者的真实先后顺序、回合取消与热重载、
+审批详情接口的会话归属，都还需要在 Desktop 里验收（见
+[`docs/auto-approval-design.md`](docs/auto-approval-design.md) 第 6 节）。
+
+## 配置
+
+五个分层，越靠后优先级越高：
+
+| 分层 | 路径 | 信任 |
+| --- | --- | --- |
+| Bundle 默认值 | `config/default.yaml` | 可信，随包发布 |
+| 预设 | `config/<preset>.yaml` | 可信，随包发布 |
+| 部署（补丁行） | `cordis.patch.yml` → `config:` | 可信 |
+| 全局 | `${DSH_HOME}/dev-policy/config.yaml` | 可信，由用户管理 |
+| 项目 | `${WORKSPACE}/.dsh-dev-policy.yaml` | **不可信，只能收紧** |
+
+```yaml
+# ${DSH_HOME}/dev-policy/config.yaml
+schemaVersion: 1
+profile: windows-dev            # windows-dev | windows-strict | windows-build
+
+workspace:
+  trustedRoots:                 # 这些目录里的构建与测试可以免确认
+    - 'D:/Projects/my-project'
+  protectedPaths:               # 在内置保护之外追加
+    - 'D:/Company/secrets/**'
+
+policy:
+  shellTools: ask               # ask | restrict
+
+# 可选 AI 复核。默认关闭；四项齐备且会话选中审查时才生效。
+review:
+  enabled: false
+  mode: ask-user                # ask-user | approve-for-me
+  provider: ''                  # 例如 deepseek
+  model: ''                     # 例如 deepseek-chat
+  timeoutMs: 15000
+  operations: []                # 目前只能写 git-write（即 git commit）
+
+rules:
+  - id: local-cargo-build
+    priority: 100
+    action: allow
+    match: { tool: dev_exec, executable: cargo, subcommand: [check, build, test], operation: [build, test], trustedWorkspace: true }
+  - id: dependency-change
+    priority: 200
+    action: ask
+    match: { tool: dev_exec, operation: [dependency-install, dependency-restore] }
+  - id: deny-dangerous-git
+    priority: 1000
+    action: deny
+    match: { tool: dev_exec, executable: git, operation: [git-hard-reset, git-force-push] }
+```
+
+项目文件只能**收紧**：它可以追加 `deny`/`ask` 规则、额外的受保护路径、收窄超时，并要求
+`shellTools: restrict`。它不能新增受信任根、改变预设、改变沙箱模式、放宽超时，或把 `ask`/`deny`
+变成 `allow`。对 AI 复核它同样只能收紧：可以关闭复核、把 `approve-for-me` 改回 `ask-user`、
+缩短 `review.timeoutMs`、从 `review.operations` 移除条目，但不能启用复核、不能新增可复核操作，
+也不能更换负责复核的 Provider 或模型。任何越界尝试都会作为配置错误上报，受影响的能力被禁用。
+
+### 三个预设
+
+| 操作 | `windows-dev` | `windows-strict` | `windows-build` |
+| --- | --- | --- | --- |
+| 工作区文件读取 / 搜索 | allow | allow | allow |
+| 工作区创建 / 修改 | allow | ask | ask |
+| 删除 / 移动 / 批量重写 | ask | ask | ask |
+| 已识别的 Git 读取 | allow | ask | allow |
+| 暂存明确文件、创建分支 | allow | ask | ask |
+| 提交、切换、合并、恢复、仓库配置 | ask | ask | ask |
+| `fetch`、`clone` | ask | ask | ask |
+| `pull`、`push`、子模块更新 | ask | ask | **deny** |
+| 受信任的构建 / 测试 | allow | ask | allow |
+| 不受信任的构建 / 测试 | ask | ask | ask |
+| 依赖安装 / 还原 | ask | ask（联网 ⇒ **deny**） | ask（优先离线） |
+| 路径越界、凭据、系统路径、全局配置/安装 | **deny** | **deny** | **deny** |
+
+结构性限制在规则之后生效：规则可以放宽预设的*默认值*（例如把破坏性的 Git 操作降级为 `ask`），
+但在 `windows-strict` 下永远不能放行不受信任的构建或需要联网的依赖安装，也永远不能越过硬边界。
+
+### 目录与环境变量
+
+| 工具 | `dev_exec` 设置的变量 | 位置 |
+| --- | --- | --- |
+| Cargo | `CARGO_HOME`、`CARGO_TARGET_DIR` | `.dsh-work/cache/cargo-home`、`.dsh-work/build/cargo` |
+| npm / pnpm | `npm_config_cache`、`npm_config_store_dir`、`PNPM_HOME` | `.dsh-work/cache/{npm,pnpm,pnpm-home}` |
+| pip / uv | `PIP_CACHE_DIR`、`UV_CACHE_DIR` | `.dsh-work/cache/{pip,uv}` |
+| Python | 预设的 `venv` 目录 | `.dsh-work/venv` |
+| vcpkg / Conan | `VCPKG_DOWNLOADS`、`CONAN_HOME` | `.dsh-work/cache/{vcpkg,conan}` |
+| NuGet | `NUGET_PACKAGES` | `.dsh-work/cache/nuget` |
+| ccache / sccache | `CCACHE_DIR`、`SCCACHE_DIR` | `.dsh-work/cache/{ccache,sccache}` |
+| Git | `GIT_TERMINAL_PROMPT=0`、`GIT_PAGER=cat`、`GIT_OPTIONAL_LOCKS=0` | 每次调用 |
+| CMake / Ninja / MSBuild | 沿用项目现有配置，或 `-B .dsh-work/build/...` | `.dsh-work/build` |
+
+除这些变量之外，`dev_exec` 只为子进程设置临时目录 `TMPDIR` 与本插件自己的 `DSH_DEV_POLICY_*`
+标识；宿主环境、`HOME`、`USERPROFILE`、`RUSTUP_HOME` 与 `DSH_*` 保持宿主设置的原样。插件从不
+写 `.gitignore`，只报告 `.dsh-work` 是否已被忽略。
+
+## 工作区边界语义
+
+策略引擎先算硬边界，再算规则，最后才落到预设与兜底。硬边界不受规则影响：任何规则都不能把
+「工作区之外的写入」或「凭据读取」变成 `ask` 或 `allow`。
+
+| 目标 | 读取 / 搜索 | 写入 / 删除 / 移动 |
+| --- | --- | --- |
+| 会话工作区内 | 按预设（三个预设均为 `allow`） | 按预设（`windows-dev` = `allow`，`windows-strict` / `windows-build` = `ask`） |
+| 会话工作区之外 | `windows-dev`、`windows-build` 为 `allow`；`windows-strict` 需要确认（`outside-workspace-scope`） | 一律拒绝（`deny-path-outside-workspace`） |
+| 凭据路径 | 拒绝（`deny-credentials`） | 拒绝（`deny-credentials`） |
+| Windows 系统目录、程序目录 | 不由本插件拦截（仍受预设与宿主约束） | 拒绝（`deny-system-path`） |
+| DSH home、仓库配置（`.git/config`、`.git/hooks/**`） | 不由本插件拦截 | 拒绝（`deny-protected-path`） |
+| 用户自定义 `workspace.protectedPaths` | 拒绝（`deny-protected-path`） | 拒绝（`deny-protected-path`） |
+
+- 凭据类路径包括 `~/.ssh`、`~/.aws`、`~/.azure`、`~/.config/gcloud`、`~/.gnupg`、
+  `.git-credentials`、`.npmrc`、`.pypirc`、`.netrc`、`.docker/config.json` 与 `.kube/config`；
+  它们按路径组件匹配，因此 `x\.ssh\id_rsa` 同样命中，而仅仅叫 `notes.ssh.txt` 的文件不命中。
+- Windows 系统目录、程序目录、DSH home 与仓库配置只在**写入**方向拦截；读取是否允许仍由预设
+  与宿主决定。
+- `protectedPaths` 的 glob 支持 `*`、`**` 与 `?`；不含通配符的条目会连同其下全部内容一起保护。
+  可用占位符为 `${WORKSPACE}`、`${USERPROFILE}` 与 `${DSH_HOME}`。
+- 解析层面另有一组稳定的拒绝事实：设备命名空间（`\\?\`、`\\.\`）、备用数据流
+  （`file.txt:stream`）、非法字符、组件末尾的点或空格、盘符相对路径（`C:foo`）以及格式错误的
+  UNC 前缀。这些输入永远不会被“清洗”成看似安全的目标，也不会被自动放行。
+- 复合命令永不自动执行：即使每一段都放行，整体仍需要一次确认；无法解析、会再入 shell 或对
+  生成文本求值的命令永远不会自动批准。
+
+## 工具
+
+### `dev_exec`
+
+```jsonc
+{ "description": "简短标签", "command": "一条静态 PowerShell 命令行", "timeoutMs": 120000 }
+```
+
+启动任何进程之前，它依次：
+
+1. 校验参数（`command` 与 `description` 必须为非空字符串；`timeoutMs` 若给出必须为正数）；
+2. 用与预执行相同的分析器重新分析真正要运行的命令；
+3. 核对决策快照：命令文本、配置修订号与会话工作区都必须与审批时一致；
+4. 重新评估策略，命中 `deny` 就在生成进程之前拒绝；
+5. 解析沙箱策略，要求 `mode ∈ {workspace-write, read-only}`，且根目录为会话工作区；
+6. 检查每个预设目录都解析在工作区内，并在写模式下创建它们；
+7. 调用 `ctx.shell.resolve()`；
+8. 复核解析出的规格：工作目录、超时（不超过部署上限）、`onExpiry: 'kill'` 与沙箱模式；
+9. 最后才调用 `ctx.shell.execute()`。
+
+返回值：`cwd`、`profile`、`exitCode`（可空）、`timedOut`、`aborted`、`timeoutMs`、`stdout`、
+`stderr`、截断标志、`sandboxMode`、`sandboxEnforcement`、`sandboxDenied`、`durationMs` 与
+`policyDecision`。如果宿主没有报告沙箱事实，或报告的模式与已校验的不一致，插件会把它视为
+**守卫失败**，并停用后续调用的 `dev_exec`。
+
+渲染结果的最后一行固定是执行元信息：
+
+```text
+[dev_exec: 预设 windows-dev · 沙箱 workspace-write (partial) · 退出码 0 · 1234ms · E:\Tools\dsh-dev-policy]
+```
+
+没有输出时渲染 `（无输出）`；stderr 以 `[stderr]` 分块；截断、沙箱拒绝、超时、中止与非零退出
+各自有独立的标记行。
+
+### `dev_policy_status` / `dev_policy_explain` / `dev_policy_validate`
+
+三个工具都返回纯文本，标签为中文，形状稳定。`status` 报告当前生效的预设、工作区与信任状态、
+沙箱能力、执行可用性、已配置目录、规则数量、shell 工具模式、审计去向、最近决策与配置诊断，首行
+是正在运行的版本号。`explain` 对你提供的命令运行与真实调用相同的分析器，返回决策、命中的规则
+ID、原因码与所依据的事实——但不会运行任何东西。`validate` 报告各层的 schema 错误、项目层的
+收紧违规、目录路径检查与规则摘要。
+
+## 审计
+
+按 UTC 日期每天一个 JSONL 文件：`${audit.dir}`，未配置时为
+`${DSH_HOME}/dev-policy/audit/audit-YYYY-MM-DD.jsonl`。记录用 `sessionId` / `agentId` / `callId` /
+`tool` 关联决策与结果，字段包括 `timestamp`、`day`、`executable`、`subcommand`、`profile`、
+`ruleIds`、`policyDecision`、`reason`、`escalation`、`outcome`、`errorCode`、
+`sandbox { mode, enforcement, denied }`、`exitCode`、`durationMs`、`truncated`、`message` 与
+`pathNames`。`outcome` 区分 `blocked-before-approval`、`blocked-before-exec`、`sandbox-denied`、
+`timed-out`、`aborted`、`succeeded`、`failed`、`launch-failed`、`host-error`、`host-success`
+与 `review`。
+
+启用 AI 复核后，每个复核过的调用还会带上 `reviewOutcome`、`reviewDecision`、`reviewReasonCode`、
+`reviewReason`、`reviewModel`、`reviewPromptVersion`、`reviewDurationMs` 与 `approvalOutcome`。
+「Reviewer 同意」与「沙箱允许实际执行」是两个字段，不会混为一谈。命令原文、用户任务摘录与
+模型输入永远不写审计。
+
+原始命令参数、环境变量取值与工具输出永远不会写入；消息里的 token、密码与带认证信息的 URL 会被
+脱敏。文件在达到 `maxFileBytes` 时轮转，超过 `retentionDays` 后清理。审计写入失败只会记录一条
+警告，绝不改变策略决策。
+
+## 已知限制
+
+- **仅面向 Windows。** 路径处理、受保护路径表与沙箱假设都针对 Windows。
+- **保守的分析器。** 打包的宿主无法在每次工具调用时运行 PowerShell AST 解析器，因此
+  `src/parser/powershell.ts` 是一个刻意保守的静态分析器。它无法证明的写法——变量、子表达式、
+  脚本块、管道、重定向、命令串联、调用运算符、`Invoke-Expression`、再入 `cmd`/`pwsh`、`--%`
+  ——都会被报告为无法分析，永远不会自动放行。
+- **原始 shell 工具不会被替换。** `windows-dev` 与 `windows-build` 把原始 shell 调用升级为审批；
+  只有 `windows-strict` 会隐藏它们（`policy.shellTools: restrict`），而且是在创建 agent 时按
+  agent 施加。
+- **不使用 `fs/write-intent` 做拒绝。** 该事件只用于选择 provider guard，没有拒绝分支；拒绝走
+  `tools/pre-execute` 与 `ctx.tools.guard`，与随包发布的文档一致。
+- **Windows 进程沙箱会忽略 `additionalWritableRoots`。** 因此不支持会话工作区之外的构建或缓存
+  目录；插件会拒绝这类配置。
+- **联网意图只做分类。** `requiresNetwork` 决定哪些操作需要确认，真正的网络隔离必须由宿主的
+  防火墙或代理策略提供。
+- **AI 复核默认关闭，且只覆盖 `git commit`。** 它需要部署显式配置 Provider、模型与可复核操作；
+  任何不满足条件、超时、出错或输出不合规的请求都回到人工。真实模型输出、人工应答顺序、回合
+  取消与热重载仍需在 Desktop 里验收；一次性覆盖尚未实现。
+- **运行中的回合不会热加载配置。** 配置每次调用都会按 mtime 检查并重新读取，决策快照与配置
+  修订号绑定，因此审批与执行之间的改动会中止调用，而不是沿用过期事实。
+- **不选中就不接管。** 插件安装后默认完全放行；只有在输入框下方的权限菜单里选中「开发策略审查」
+  时才会审查工具调用。读不到该选择时（服务缺失、抛错）也按「未选中」处理，不会误接管。
+- **权限菜单条目是全进程的。** 该条目写在 `permission-presets` 行的 config 里，所有会话都能看到；
+  会话之间只通过「各自选中了哪一项」区分。另一个第三方 Bundle 若也整块改写同一行 config，
+  两边的条目会互相覆盖（后写入者生效）。
+- **设置页面写的是部署补丁层。** 保存经宿主的 `configEditor` 写入本插件行的 `config`，并会让宿主
+  重新挂载本插件；手写的 `${DSH_HOME}/dev-policy/config.yaml` 优先级更高，页面会把被覆盖的字段标出来。
+  没有组合 `configEditor` 的部署里，设置页面是只读的。
+- **设置页面尚未在浏览器里实际渲染验证。** 浏览器半侧已按 `dsh.client` + `window.__ModuleLoader__`
+  契约编译为 classic script，并在单元测试与类型层面验证；但当前会话没有页面控制能力，两个设置座位
+  （`settings.section` / `settings.plugins.tab`）的实际渲染、导航排序与主题观感仍需在页面里确认。
+  两个座位都不存在时，设置入口不出现，插件其余能力不受影响。
+- **权限菜单里本插件那一项没有图标。** DSH 客户端把权限选项的图标写死在
+  `dsh-client-ui-permission-presets/src/client/PermissionSelect.tsx` 的一张映射表里（只认
+  `read-only`、`workspace-write`、`danger-full-access`、`auto` 四个值），没有给第三方预设留扩展点，
+  所以菜单行与触发器都不会显示我们的图标。曾试过在输入框工具条上加一枚同风格的盾牌徽标来补足，
+  但那会与权限菜单里的文字重复、视觉上像第二个控件，已按反馈移除。若一定要让菜单行本身带图标，
+  只能替换整个 `conversation.input.permission` 座位（`single`，会遮蔽内置控件），需要自备目录读取
+  与 `/permission <preset>` 写入，并且宿主升级后容易失效，因此未采用。
+
+## 与 `docs/writing-block-optimized.md` 的差异
+
+设计文档是规范；下列内容之所以实现不同，是因为目标发行版的限制、更保守的取舍，或两者兼有：
+
+| 设计 | 实际实现 | 原因 |
+| --- | --- | --- |
+| TypeScript 源码 + 构建步骤，宿主接口使用 DSH 的类型声明 | TypeScript 源码，用 `tsc` 编译到 `dist/`；宿主边界一律显式 `any`，类型只覆盖插件自身的逻辑 | Desktop 发行版位于 `app.asar` 内，宿主不提供可导入的 TypeScript 类型声明，因此宿主边界上拿不到真实类型；编译产物必须落在可被链接的目录里。 |
+| PowerShell `System.Management.Automation.Language.Parser` | 只接受已验证窄语法的保守静态分析器 | 每次工具调用都启动 `pwsh` 做真实解析既慢又本身无法验证；设计明确规定，保守解析器只自动放行已验证的子集。 |
+| 用 `tools.restrict()` 处理原始 shell 工具 | 仅在 `windows-strict` 下、按 agent 施加 | 限制需要带作用域的（`agent.ctx`）上下文，且对未知名字会抛错，因此在 `agent/created` 时对实际注册的名字施加，其余情况退回 `ask`。 |
+| 用库解析 YAML | 严格的 YAML 子集解析器 | 链接安装的 bundle 不能假定宿主的依赖树；解析器遇到 anchors、tags、块标量与重复键会直接报错，而不是猜测。 |
+| 插件行的 `Config`（Schemastery） | 由插件自己的 schema 校验配置文件 | 避免从 `app.asar` 内部导入 `@deepseek-ai/schemastery`；插件不导出 `Config`，而是在 `apply` 里校验。 |
+| 由插件自己处理 `ask` | 把 `{ kind: 'ask' }` 返回给管线 | 宿主管线自己消费审批接缝；调用 `ctx.approval.request()` 会重复询问并破坏成对的审计记录。 |
+
+## 开发
+
+构建并运行全部测试：
+
+```powershell
+node node_modules/typescript/bin/tsc -p tsconfig.json
+node --experimental-test-isolation=none --test dist/tests/unit/config.test.js dist/tests/unit/paths.test.js dist/tests/unit/powershell.test.js dist/tests/unit/settings-api.test.js dist/tests/unit/client-approval.test.js dist/tests/unit/review.test.js dist/tests/integration/plugin.test.js dist/tests/integration/review.test.js
+```
+
+第一条命令把 `src/**/*.ts` 与 `tests/**/*.ts` 编译到 `dist/`（入口是 `dist/src/index.js`，
+编译后的测试在 `dist/tests/`）；第二条命令在编译产物上运行 8 个测试文件。Windows 沙箱会阻止测试
+运行器为每个文件启动子进程（管道 stdio 上是 `spawn EPERM`），所以 `--experimental-test-isolation=none`
+让运行器在同一个进程内跑完全部文件。直接 `node dist/tests/unit/config.test.js` 运行单个文件同样
+可行。`npm run build` / `npm test` 等价于上述两条命令（`pretest` 也会先编译）。
+
+## 目录结构
+
+```
+src/
+  index.ts         插件入口：装配与决策闸门
+  core/            共享词汇与运行时状态
+  config/          YAML 子集解析器、schema、分层合并、加载器
+  parser/          保守的 PowerShell 分析器
+  policy/          工具清单、分类器、决策引擎
+  security/        Windows 路径包含关系与受保护路径
+  environment/     工作区目录与子进程环境
+  executor/        dev_exec 工具
+  review/          AI 复核：资格判定、提示词、输出校验、注册表、Provider 适配与 Answerer
+  prompt/          系统提示分节与上下文
+  audit/           JSONL 审计日志与脱敏
+  tools/           只读诊断工具
+config/            默认值 + 三个预设
+tests/             单元与集成测试
+docs/research/     本插件依据的、已核对的 DSH 契约
+dist/              tsc 输出：dist/src 为入口，dist/tests 为编译后的测试
+tsconfig.json      strict、rootDir "."、outDir "dist"、module/moduleResolution nodenext
+cordis.patch.yml   插入 id 为 dev-policy 的插件行
+locale/            插件元数据的 en / zh 文案
+icon.svg           插件图标
+```

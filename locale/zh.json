@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "开发策略",
+    "description": "为工具执行链路加入明确的 allow、ask、deny 策略，并提供受控的 dev_exec 入口：在工作区沙箱内执行命令，使用构建、缓存和临时目录。在 ${DSH_HOME}/dev-policy/config.yaml 中选择 windows-dev（默认）、windows-strict 或 windows-build 预设；项目配置只能收紧该策略。可选的 AI 复核默认关闭；部署显式配置 Provider 与模型后，它只对固定的极少数待审动作（目前是 git commit）做一次结构化判断，任何犹豫、超时或失败都会回落人工审批。用 dev_policy_status、dev_policy_explain、dev_policy_validate 查看状态并复现决策。安装后为本 Profile 的每个会话增加一个工具和策略监听，不改变已配置的沙箱模式与审批设置；停用后恢复原有工具链路。"
+  }
+}

@@ -1,0 +1,56 @@
+# 预设：windows-dev（默认）
+#
+# 日常 Windows 开发。读取、普通编辑、受控的 Git 读取与受信任工作区内的构建
+# 直接放行；任何改写历史、离开本机或访问网络的操作都需要确认。引擎的硬边界
+# 始终优先。
+profile: windows-dev
+
+profiles:
+  windows-dev:
+    timeoutMs: 120000
+    maxTimeoutMs: 600000
+
+    # 交给构建与包管理工具的工作区目录，相对于会话工作区，且必须留在其中。
+    paths:
+      build: '${WORKSPACE}/.dsh-work/build'
+      cache: '${WORKSPACE}/.dsh-work/cache'
+      temp: '${WORKSPACE}/.dsh-work/tmp'
+      config: '${WORKSPACE}/.dsh-work/config'
+      venv: '${WORKSPACE}/.dsh-work/venv'
+
+    behavior:
+      preferExistingLockfiles: true
+      preferOfflineDependencies: false
+      useExistingCmakePresets: true
+
+    shellTools: ask
+
+    # 逐操作的预设决策。build 与 test 还要求工作区受信任；不受信任的工作区会
+    # 升级为 ask。
+    operationPolicy:
+      fs-read: allow
+      fs-search: allow
+      fs-write: allow
+      fs-delete: ask
+      fs-move: ask
+      git-read: allow
+      git-add: allow
+      git-branch-create: allow
+      git-write: ask
+      git-remote-read: ask
+      git-remote-write: ask
+      git-hard-reset: deny
+      git-force-clean-with-ignored: deny
+      git-force-push: deny
+      build: allow
+      test: allow
+      dependency-install: ask
+      dependency-restore: ask
+      environment-modify: deny
+      # 这两项在引擎里已经是硬边界；在预设里也明确写出来，避免将来重构时
+      # 悄悄退化成兜底决策。
+      global-install: deny
+      git-global-config: deny
+      # `<tool> --version` / `--help` 只是自证信息。
+      tool-info: allow
+      unknown: ask

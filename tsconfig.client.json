@@ -1,0 +1,15 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM"],
+    "module": "none",
+    "moduleResolution": "node10",
+    "outDir": "dist/client",
+    "rootDir": "src/client",
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmitOnError": true,
+    "types": []
+  },
+  "include": ["src/client/**/*.ts"]
+}

@@ -1,0 +1,34 @@
+# dsh-dev-policy Bundle 补丁。
+#
+# 1) 在会话输入框下方的权限菜单里增加一项「开发策略审查」。
+#    该行的 `config` 是整块替换而不是深合并，因此必须完整重述内置的三个条目，
+#    否则菜单里内置选项会消失。新条目排在 workspace-write 之后，保证默认预设的
+#    推导仍然落在 workspace-write 上；它的 sandbox/approval 与默认完全一致，
+#    所以只是多了一个身份，不会改变任何权限。
+- id: permission
+  name: '@deepseek-ai/dsh-permission-presets'
+  config:
+    presets:
+      read-only:
+        sandbox: read-only
+        approval: ask
+      workspace-write:
+        sandbox: workspace-write
+        approval: ask
+      dev-policy:
+        sandbox: workspace-write
+        approval: ask
+        name: 开发策略审查
+        description: 由 dsh-dev-policy 复核受管工具调用
+      danger-full-access:
+        sandbox: danger-full-access
+        approval: never
+
+# 2) 插入一行 Host 插件。该行依赖 Profile 中提供 ctx.tools、ctx.shell、
+#    ctx.shellEnv、ctx.sandboxPolicy、ctx.approval、ctx.systemPrompt、
+#    ctx.workingDirectory 与 ctx.permissionPresets 的行；插件通过 inject 声明
+#    必需依赖，可选服务用 ctx.get 读取，任一必需服务缺失时保持未激活。
+- insert:
+    - id: dev-policy
+      name: dsh-dev-policy
+      config: {}

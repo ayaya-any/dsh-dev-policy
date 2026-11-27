@@ -1,0 +1,1112 @@
+/**
+ * 把原始工具调用转换成策略引擎需要的事实。
+ *
+ * 两个入口：
+ *   - `analyseExecCommand`：处理 `dev_exec` 与原始 shell 工具
+ *   - `analyseFsCall`：处理宿主自带的文件工具
+ *
+ * 每个适配器都刻意保守：识别不了的参数形式一律报成未知操作（由预设映射到 `ask`），
+ * 绝不猜测成某个被放行的操作。
+ */
+
+import { existsSync, statSync } from 'node:fs'
+
+import {
+  OPERATION,
+  TOOL_KIND,
+  normaliseExecutable,
+  type Analysis,
+  type Operation,
+  type ToolKind,
+} from '../core/contracts.js'
+import { analyseShellCommand } from '../parser/powershell.js'
+import { resolveTarget } from '../security/paths.js'
+
+/** 会执行编译器或构建系统的程序；包装器适配器用它来决定内部的分类。 */
+const BUILD_PROGRAMS = new Set([
+  'cargo', 'rustc', 'cmake', 'ninja', 'msbuild', 'dotnet', 'make', 'nmake',
+  'npm', 'pnpm', 'yarn', 'cl', 'gcc', 'g++', 'clang', 'clang++', 'go', 'mvn', 'gradle', 'bazel',
+])
+
+/**
+ * 分析一个工具调用时可以传入的选项。
+ *
+ * `isDirectory` 与 `exists` 是宿主可选注入的判断函数；省略时分别落到
+ * `defaultIsDirectory` 与 `defaultExists`。
+ */
+export interface AnalyseOptions {
+  /** 会话工作区根目录，用于解析目标路径并判断是否越界。 */
+  workspaceRoot: string
+  /** 可选的目录判断函数。 */
+  isDirectory?: (path: string) => boolean
+  /** 可选的存在性判断函数。 */
+  exists?: (path: string) => boolean
+}
+
+/** 从 shell 解析结果里取出的一条简单命令。 */
+export interface Statement {
+  /** 第一个词：已去掉引号，未做路径归一化。 */
+  program: string | null
+  /** 其余参数：已去掉引号。 */
+  args: string[]
+  /** 该语句的原始文本。 */
+  raw: string
+}
+
+/** 一个适配器给出的分类结果。 */
+export interface AdapterOutcome {
+  /** 适配器识别出的子命令，识别不出时是 `null`。 */
+  subcommand: string | null
+  /** 这条命令对应的操作；多条时由引擎挑选最严格的一条。 */
+  operations: Operation[]
+  /** 命令里直接写出的目标，尚未解析成绝对路径。 */
+  targets: string[]
+  /** 该操作是否会访问网络。 */
+  requiresNetwork: boolean
+  /** 给用户/模型看的非致命提醒。 */
+  warnings: string[]
+}
+
+/** 分析选项加上 `git -C` 指定的基准目录。 */
+interface ScopedOptions extends AnalyseOptions {
+  /** 解析目标路径时替换工作区根目录的基准目录。 */
+  baseDir?: string
+}
+
+/** 适配器的输入：程序名、参数，以及本次分析的选项。 */
+interface AdapterInput {
+  /** 归一化后的程序名。 */
+  program: string
+  /** 该语句的参数。 */
+  args: string[]
+  /** 本次分析的选项，可能带着 `baseDir`。 */
+  options: ScopedOptions
+}
+
+/** 适配器函数的形状。 */
+type AdapterFn = (input: AdapterInput) => AdapterOutcome
+
+/** `result` 的入参：适配器只描述自己识别到的部分即可。 */
+interface OutcomeInput {
+  /** 识别出的子命令。 */
+  subcommand?: string | null
+  /** 分类出的操作。 */
+  operations?: Operation[]
+  /** 命令里直接写出的目标。 */
+  targets?: string[]
+  /** 是否访问网络。 */
+  requiresNetwork?: boolean
+  /** 非致命提醒。 */
+  warnings?: string[]
+}
+
+/** `baseUnit` 生成的一条语句单元。 */
+interface Unit {
+  /** 归一化后的程序名。 */
+  executable: string | null
+  /** 适配器识别出的子命令。 */
+  subcommand: string | null
+  /** 这条语句涉及的操作。 */
+  operations: Operation[]
+  /** 解析出的绝对目标路径。 */
+  targets: string[]
+  /** 全部目标都在工作区内。 */
+  pathsWithinWorkspace: boolean
+  /** 这条语句本身是否解析成功。 */
+  parseOk: boolean
+  /** 是否包含变量或生成的文本。 */
+  dynamic: boolean
+  /** 是否由多条语句、管道或重定向组成。 */
+  compound: boolean
+  /** 是否访问网络。 */
+  requiresNetwork: boolean
+  /** 是否写入受管环境变量。 */
+  modifiesEnvironment: boolean
+  /** 是否重新进入了 shell 或解释器。 */
+  invokesShell: boolean
+  /** 面向用户/模型的提醒。 */
+  warnings: string[]
+}
+
+/** `aggregate` 的入参：可选的汇总字段，加上逐语句单元。 */
+interface AggregateInput extends Partial<Unit> {
+  /** 工具粗分类。 */
+  toolKind?: ToolKind
+  /** 解析错误码，保持英文原样。 */
+  parseErrors?: string[]
+  /** 逐语句单元。 */
+  units: Unit[]
+}
+
+/** `aggregate` 的返回：契约里的 `Analysis` 再加上引擎要用的逐语句明细。 */
+interface AggregatedAnalysis extends Analysis {
+  /** 逐语句单元，引擎按它做逐条匹配。 */
+  units: Unit[]
+  /** 是否重新进入了 shell 或解释器。 */
+  invokesShell: boolean
+}
+
+/** 补丁里声明过的目标与动作。 */
+interface PatchTargets {
+  /** 是否成功定位到目标。 */
+  ok: boolean
+  /** 补丁涉及的目标路径。 */
+  targets: string[]
+  /** 补丁里有删除文件。 */
+  hasDelete: boolean
+  /** 补丁里有移动文件。 */
+  hasMove: boolean
+}
+
+/** 判断补丁是否删除/移动时用到的标记。 */
+interface PatchFlags {
+  /** 补丁里有删除文件。 */
+  patchDeletes?: boolean
+  /** 补丁里有移动文件。 */
+  patchMoves?: boolean
+}
+
+/** 一次 shell 解析的结果，直接取解析器自身的返回类型。 */
+type ParsedShell = ReturnType<typeof analyseShellCommand>
+
+/**
+ * 补齐选项里的默认注入函数。
+ *
+ * 显式构造而不是展开 `...options`：展开会把未传的可选字段写成 `undefined`，
+ * 既破坏类型也让默认值失效；实际调用方只会传 `workspaceRoot` 与 `baseDir`。
+ */
+function withDefaultHelpers(options: ScopedOptions): ScopedOptions {
+  const resolved: ScopedOptions = {
+    workspaceRoot: options.workspaceRoot ?? '',
+    isDirectory: options.isDirectory ?? defaultIsDirectory,
+    exists: options.exists ?? defaultExists,
+  }
+  if (options.baseDir !== undefined) resolved.baseDir = options.baseDir
+  return resolved
+}
+
+/**
+ * 分析一条 `dev_exec`（或原始 shell）命令字符串。
+ *
+ * @param command 待分析的命令文本
+ * @param options 工作区根目录与可选的注入函数
+ */
+export function analyseExecCommand(command: string, options: AnalyseOptions): Analysis {
+  const settings = withDefaultHelpers(options)
+  const parsed: ParsedShell = typeof command === 'string'
+    ? analyseShellCommand(command)
+    : { parseOk: false, compound: false, dynamic: false, statements: [], parseErrors: ['not-a-string'], warnings: [], modifiesEnvironment: false, invokesShell: false }
+
+  const units: Unit[] = []
+  for (const statement of parsed.statements ?? []) {
+    units.push(analyseStatement(statement, parsed, settings))
+  }
+
+  const warnings = [...(parsed.warnings ?? [])]
+  if (parsed.dynamic) warnings.push('命令里使用了变量或生成的文本，因此只能给出保守判定。')
+  if (parsed.invokesShell) warnings.push('命令启动了另一个 shell，或执行了生成的文本。')
+
+  return aggregate({
+    toolKind: TOOL_KIND.EXEC,
+    units,
+    parseOk: parsed.parseOk !== false && units.length > 0,
+    parseErrors: parsed.parseErrors ?? [],
+    warnings,
+    compound: parsed.compound === true || units.length > 1,
+    dynamic: parsed.dynamic === true,
+    modifiesEnvironment: parsed.modifiesEnvironment === true,
+    invokesShell: parsed.invokesShell === true,
+    executable: units[0]?.executable ?? null,
+    subcommand: units[0]?.subcommand ?? null,
+  })
+}
+
+/** 只用来询问工具自身信息的参数。 */
+const INFO_FLAGS = new Set(['--version', '-v', '-version', '--help', '-h', '-help', '/?', '-?'])
+
+/**
+ * 分析一条简单语句。
+ *
+ * @param statement 解析器切出来的一条命令
+ * @param parsed 整条命令的解析结果，用来继承 `parseOk`
+ * @param options 本次分析的选项
+ */
+function analyseStatement(statement: Statement, parsed: ParsedShell, options: ScopedOptions): Unit {
+  const program = normaliseExecutable(statement.program)
+  if (!program) {
+    return baseUnit({ operations: [OPERATION.UNKNOWN], parseOk: false })
+  }
+  const args: string[] = Array.isArray(statement.args) ? statement.args : []
+
+  // `<tool> --version` / `<tool> --help` 只是报告自身信息，因此归类和其它只读操作一样，
+  // 而不是落进“未知”分支。
+  if (args.length > 0 && args.every((arg) => INFO_FLAGS.has(String(arg).toLowerCase()))) {
+    return baseUnit({
+      executable: program,
+      subcommand: null,
+      operations: [OPERATION.TOOL_INFO],
+      parseOk: parsed.parseOk !== false,
+    })
+  }
+
+  const adapter: AdapterFn | undefined = ADAPTERS[program]
+  const adapted: AdapterOutcome = adapter
+    ? adapter({ program, args, options })
+    : {
+        subcommand: firstBareWord(args),
+        operations: [OPERATION.UNKNOWN],
+        targets: [],
+        requiresNetwork: false,
+        warnings: [],
+      }
+
+  const resolved = resolveTargets(adapted.targets, options)
+  return baseUnit({
+    executable: program,
+    subcommand: adapted.subcommand ?? null,
+    operations: dedupe(adapted.operations?.length ? adapted.operations : [OPERATION.UNKNOWN]),
+    targets: resolved.targets,
+    pathsWithinWorkspace: resolved.within,
+    requiresNetwork: adapted.requiresNetwork === true,
+    warnings: adapted.warnings ?? [],
+    parseOk: parsed.parseOk !== false,
+  })
+}
+
+/**
+ * 造一条带全部默认字段的语句单元，再用传入的字段覆盖。
+ *
+ * @param values 需要覆盖的字段
+ */
+function baseUnit(values: Partial<Unit> = {}): Unit {
+  const unit: Unit = {
+    executable: null,
+    subcommand: null,
+    operations: [OPERATION.UNKNOWN],
+    targets: [],
+    pathsWithinWorkspace: true,
+    parseOk: true,
+    dynamic: false,
+    compound: false,
+    requiresNetwork: false,
+    modifiesEnvironment: false,
+    invokesShell: false,
+    warnings: [],
+    ...values,
+  }
+  return unit
+}
+
+/* ------------------------------------------------------------------ */
+/* 命令适配器                                                         */
+/* ------------------------------------------------------------------ */
+
+/** 适配器表：程序名到适配器的映射，认不出的程序会落到未知操作。 */
+const ADAPTER_TABLE: Record<string, AdapterFn> = {
+  git: classifyGit,
+  cargo: classifyCargo,
+  rustc: classifyRustc,
+  npm: classifyNpm,
+  pnpm: classifyNpm,
+  yarn: classifyNpm,
+  cmake: classifyCmake,
+  ninja: classifyNinja,
+  msbuild: classifyMsbuild,
+  dotnet: classifyDotnet,
+  pytest: classifyPytest,
+  pip: classifyPip,
+  pip3: classifyPip,
+  uv: classifyUv,
+  python: classifyPython,
+  python3: classifyPython,
+  py: classifyPython,
+  vcpkg: classifyVcpkg,
+  conan: classifyConan,
+  nuget: classifyNuget,
+  ccache: classifyWrapper,
+  sccache: classifyWrapper,
+  winget: classifyGlobalInstaller,
+  choco: classifyGlobalInstaller,
+  scoop: classifyGlobalInstaller,
+}
+
+/** 冻结后的适配器表，运行期依然是普通对象。 */
+const ADAPTERS: Readonly<Record<string, AdapterFn>> = Object.freeze(ADAPTER_TABLE)
+
+/** 分析 `git` 子命令。 */
+function classifyGit({ args, options }: AdapterInput): AdapterOutcome {
+  // 取值型选项（如 `-C <dir>`）本身占一个位置参数，不能当成子命令。
+  const positionals = gitPositionals(args)
+  const subcommand = (positionals[0] ?? '').toLowerCase()
+  const rest = positionals.slice(1)
+  const baseDirOption = optionValue(args, ['-C'])
+  // `git -C <dir>` 只改变后续路径的解析基准，`resolveTarget` 返回单个解析结果。
+  const baseDir: string | undefined = baseDirOption
+    ? resolveTarget(options.workspaceRoot, baseDirOption).absolute
+    : undefined
+  const localOptions: ScopedOptions = { ...options, ...(baseDir ? { baseDir } : {}) }
+
+  switch (subcommand) {
+    case 'status':
+    case 'log':
+    case 'show':
+    case 'diff':
+    case 'rev-parse':
+    case 'ls-files':
+    case 'describe':
+    case 'blame':
+    case 'shortlog':
+    case 'cat-file':
+    case 'show-ref':
+    case 'for-each-ref':
+    case 'help':
+    case 'version':
+      return result({ subcommand, operations: [OPERATION.GIT_READ] })
+
+    case 'branch':
+    case 'tag': {
+      const listing = hasFlag(args, ['-l', '--list', '-a', '--all', '-r', '--remotes', '-v', '--verbose'])
+      const destructive = hasFlag(args, ['-d', '-D', '--delete', '-m', '-M', '--move'])
+      if (destructive) return result({ subcommand, operations: [OPERATION.GIT_WRITE] })
+      if (listing || rest.length === 0) return result({ subcommand, operations: [OPERATION.GIT_READ] })
+      // 新建的分支名不是文件系统路径，因此永远不会成为目标。
+      return result({ subcommand, operations: [OPERATION.GIT_BRANCH_CREATE] })
+    }
+
+    case 'switch':
+    case 'checkout': {
+      const creates = hasFlag(args, ['-b', '-B', '--create', '--force-create'])
+      if (creates) return result({ subcommand, operations: [OPERATION.GIT_BRANCH_CREATE] })
+      return result({ subcommand, operations: [OPERATION.GIT_WRITE] })
+    }
+
+    case 'add':
+      return classifyGitAdd(subcommand, rest, localOptions)
+
+    case 'commit':
+    case 'merge':
+    case 'rebase':
+    case 'cherry-pick':
+    case 'revert':
+    case 'am':
+    case 'apply':
+    case 'rm':
+    case 'mv':
+    case 'restore':
+    case 'stash':
+    case 'submodule':
+    case 'worktree':
+    case 'notes':
+    case 'gc':
+    case 'prune':
+    case 'filter-branch':
+      return result({ subcommand, operations: [OPERATION.GIT_WRITE] })
+
+    case 'reset': {
+      if (hasFlag(args, ['--hard'])) return result({ subcommand, operations: [OPERATION.GIT_HARD_RESET] })
+      return result({ subcommand, operations: [OPERATION.GIT_WRITE] })
+    }
+
+    case 'clean': {
+      const forced = hasFlag(args, ['-f', '--force'])
+      const ignored = hasFlag(args, ['-x', '-X'])
+      if (forced && ignored) return result({ subcommand, operations: [OPERATION.GIT_FORCE_CLEAN_IGNORED] })
+      return result({ subcommand, operations: [OPERATION.GIT_WRITE] })
+    }
+
+    case 'push': {
+      if (hasFlag(args, ['-f', '--force', '--force-with-lease', '--force-if-includes'])) {
+        return result({ subcommand, operations: [OPERATION.GIT_FORCE_PUSH], requiresNetwork: true })
+      }
+      return result({ subcommand, operations: [OPERATION.GIT_REMOTE_WRITE], requiresNetwork: true })
+    }
+
+    case 'fetch':
+    case 'ls-remote':
+      return result({ subcommand, operations: [OPERATION.GIT_REMOTE_READ], requiresNetwork: true })
+
+    case 'clone':
+      // clone 的目标目录默认由仓库派生；URL 也不是本地路径，因此这里不报告任何目标，
+      // 交给沙箱去判断。
+      return result({ subcommand, operations: [OPERATION.GIT_REMOTE_READ], requiresNetwork: true })
+
+    case 'pull':
+      return result({ subcommand, operations: [OPERATION.GIT_REMOTE_WRITE], requiresNetwork: true })
+
+    case 'config':
+      return classifyGitConfig(subcommand, args, rest)
+
+    case 'credential':
+    case 'credential-helper':
+      // `OPERATION` 里没有 credential 相关成员：旧实现在这里取到的是 `undefined`，
+      // 该值随后被 `dedupe` 丢掉，`git credential` 最终归入未知操作。为保持行为一致，
+      // 这里沿用同样的取值。
+      return result({ subcommand, operations: [OPERATION.CREDENTIAL_ACCESS] })
+
+    case 'remote': {
+      if (rest.length === 0 || hasFlag(args, ['-v', '--verbose'])) return result({ subcommand, operations: [OPERATION.GIT_READ] })
+      return result({ subcommand, operations: [OPERATION.GIT_WRITE] })
+    }
+
+    default:
+      return result({ subcommand, operations: [OPERATION.UNKNOWN] })
+  }
+}
+
+/**
+ * 分析 `git add`：只点名了一个普通文件时才允许走单文件放行。
+ *
+ * @param subcommand 子命令名
+ * @param files `add` 后面的位置参数
+ * @param options 本次分析的选项（含 `-C` 给出的基准目录）
+ */
+function classifyGitAdd(subcommand: string, files: string[], options: ScopedOptions): AdapterOutcome {
+  if (files.length === 0) return result({ subcommand, operations: [OPERATION.GIT_WRITE] })
+  for (const file of files) {
+    if (file === '.' || file === '*' || file.endsWith('/') || /[*?[\]]/.test(file)) {
+      return result({ subcommand, operations: [OPERATION.GIT_WRITE] })
+    }
+    if (options.isDirectory?.(file) === true) {
+      return result({ subcommand, operations: [OPERATION.GIT_WRITE] })
+    }
+  }
+  return result({ subcommand, operations: [OPERATION.GIT_ADD], targets: files })
+}
+
+/**
+ * 分析 `git config`：改全局/系统配置、读配置与写仓库配置是三件事。
+ *
+ * @param subcommand 子命令名
+ * @param args 原始参数
+ * @param positionals 去掉选项后的位置参数
+ */
+function classifyGitConfig(subcommand: string, args: string[], positionals: string[]): AdapterOutcome {
+  const scope = hasFlag(args, ['--global', '--system'])
+  const reading = hasFlag(args, ['--get', '--get-all', '--get-regexp', '-l', '--list'])
+  if (scope) return result({ subcommand: 'config', operations: [OPERATION.GIT_GLOBAL_CONFIG] })
+  if (reading || positionals.length <= 1) return result({ subcommand: 'config', operations: [OPERATION.GIT_READ] })
+  return result({ subcommand: 'config', operations: [OPERATION.GIT_WRITE] })
+}
+
+/** 分析 `cargo` 子命令。 */
+function classifyCargo({ args }: AdapterInput): AdapterOutcome {
+  const subcommand = (args.find((arg) => !isOption(arg)) ?? '').toLowerCase()
+  switch (subcommand) {
+    case 'check':
+    case 'build':
+    case 'clippy':
+    case 'doc':
+    case 'bench':
+    case 'run':
+    case 'test':
+      return result({
+        subcommand,
+        operations: [subcommand === 'test' ? OPERATION.TEST : OPERATION.BUILD],
+        requiresNetwork: false,
+      })
+    case 'install':
+      return result({ subcommand, operations: [OPERATION.GLOBAL_INSTALL] })
+    case 'fetch':
+    case 'update':
+      return result({ subcommand, operations: [OPERATION.DEPENDENCY_RESTORE], requiresNetwork: true })
+    case 'add':
+      return result({ subcommand, operations: [OPERATION.DEPENDENCY_INSTALL], requiresNetwork: true })
+    case 'publish':
+      return result({ subcommand, operations: [OPERATION.GIT_REMOTE_WRITE], requiresNetwork: true })
+    case 'metadata':
+      return result({ subcommand, operations: [OPERATION.GIT_READ] })
+    default:
+      return result({ subcommand, operations: [OPERATION.UNKNOWN] })
+  }
+}
+
+/** 分析 `rustc`：只产出构建，`-o`/`--out-dir` 指向的目标交给沙箱判断。 */
+function classifyRustc({ args }: AdapterInput): AdapterOutcome {
+  return result({ subcommand: null, operations: [OPERATION.BUILD], targets: optionValues(args, ['-o', '--out-dir']) })
+}
+
+/**
+ * `npm` / `pnpm` / `yarn` 共用同一套命令行。
+ */
+function classifyNpm({ args }: AdapterInput): AdapterOutcome {
+  const subcommand = (args.find((arg) => !isOption(arg)) ?? '').toLowerCase()
+  const global = hasFlag(args, ['-g', '--global'])
+  if (global) return result({ subcommand, operations: [OPERATION.GLOBAL_INSTALL] })
+  switch (subcommand) {
+    case 'install':
+    case 'i':
+    case 'add':
+    case 'update':
+    case 'up':
+    case 'upgrade':
+    case 'dedupe':
+      return result({ subcommand, operations: [OPERATION.DEPENDENCY_INSTALL], requiresNetwork: true })
+    case 'ci':
+    case 'fetch':
+      return result({ subcommand, operations: [OPERATION.DEPENDENCY_RESTORE], requiresNetwork: true })
+    case 'run':
+    case 'run-script':
+    case 'start':
+    case 'build':
+    case 'test':
+    case 't':
+    case 'lint':
+    case 'exec':
+    case 'dlx': {
+      const script = args.filter((arg) => !isOption(arg)).slice(1).join(' ')
+      const isTest = /test|spec|lint|check|typecheck/i.test(script) || subcommand === 'test' || subcommand === 't'
+      return result({ subcommand: script ? `${subcommand} ${script}` : subcommand, operations: [isTest ? OPERATION.TEST : OPERATION.BUILD] })
+    }
+    case 'publish':
+      return result({ subcommand, operations: [OPERATION.GIT_REMOTE_WRITE], requiresNetwork: true })
+    case 'list':
+    case 'ls':
+    case 'outdated':
+    case 'view':
+    case 'why':
+    case 'config':
+    case 'get':
+      return result({ subcommand, operations: [OPERATION.GIT_READ] })
+    default:
+      return result({ subcommand, operations: [OPERATION.UNKNOWN] })
+  }
+}
+
+/** 分析 `cmake`：构建、安装、配置三种用法分开归类。 */
+function classifyCmake({ args }: AdapterInput): AdapterOutcome {
+  if (hasFlag(args, ['--build'])) {
+    return result({ subcommand: 'build', operations: [OPERATION.BUILD], targets: optionValues(args, ['--build']) })
+  }
+  if (hasFlag(args, ['--install'])) {
+    return result({ subcommand: 'install', operations: [OPERATION.GIT_WRITE], targets: optionValues(args, ['--install']) })
+  }
+  if (hasFlag(args, ['-S', '--source', '-B', '--build-dir']) || hasFlag(args, ['-G'])) {
+    const targets = [...optionValues(args, ['-B', '--build-dir'])]
+    return result({ subcommand: 'configure', operations: [OPERATION.BUILD], targets })
+  }
+  if (hasFlag(args, ['-P', '--help', '--version'])) {
+    return result({ subcommand: null, operations: [OPERATION.GIT_READ] })
+  }
+  return result({ subcommand: null, operations: [OPERATION.UNKNOWN] })
+}
+
+/** 分析 `ninja`：总是构建，`-C` 指定构建目录。 */
+function classifyNinja({ args }: AdapterInput): AdapterOutcome {
+  return result({ subcommand: 'build', operations: [OPERATION.BUILD], targets: optionValues(args, ['-C']) })
+}
+
+/** 分析 `msbuild`：第一个位置参数是工程或解决方案。 */
+function classifyMsbuild({ args }: AdapterInput): AdapterOutcome {
+  return result({
+    subcommand: 'build',
+    operations: [OPERATION.BUILD],
+    targets: args.filter((arg) => !isOption(arg)).slice(0, 1),
+  })
+}
+
+/** 分析 `dotnet` 子命令。 */
+function classifyDotnet({ args }: AdapterInput): AdapterOutcome {
+  const subcommand = (args.find((arg) => !isOption(arg)) ?? '').toLowerCase()
+  switch (subcommand) {
+    case 'build':
+    case 'msbuild':
+    case 'publish':
+    case 'pack':
+    case 'run':
+      return result({ subcommand, operations: [OPERATION.BUILD] })
+    case 'test':
+      return result({ subcommand, operations: [OPERATION.TEST] })
+    case 'restore':
+      return result({ subcommand, operations: [OPERATION.DEPENDENCY_RESTORE], requiresNetwork: true })
+    case 'add':
+      return result({ subcommand, operations: [OPERATION.DEPENDENCY_INSTALL], requiresNetwork: true })
+    case 'tool':
+      return hasFlag(args, ['--global', '-g'])
+        ? result({ subcommand: 'tool install', operations: [OPERATION.GLOBAL_INSTALL] })
+        : result({ subcommand: 'tool', operations: [OPERATION.DEPENDENCY_INSTALL], requiresNetwork: true })
+    case 'nuget':
+      return result({ subcommand: 'nuget', operations: [OPERATION.DEPENDENCY_INSTALL], requiresNetwork: true })
+    case 'format':
+      return result({ subcommand, operations: [OPERATION.GIT_WRITE] })
+    default:
+      return result({ subcommand, operations: [OPERATION.UNKNOWN] })
+  }
+}
+
+/** 分析 `pytest`：用例里带 `::` 的不是路径，因此不作为目标。 */
+function classifyPytest({ args }: AdapterInput): AdapterOutcome {
+  return result({ subcommand: null, operations: [OPERATION.TEST], targets: args.filter((arg) => !isOption(arg) && !arg.includes('::')) })
+}
+
+/** 分析 `pip` 子命令。 */
+function classifyPip({ args }: AdapterInput): AdapterOutcome {
+  const subcommand = (args.find((arg) => !isOption(arg)) ?? '').toLowerCase()
+  switch (subcommand) {
+    case 'install':
+    case 'download':
+    case 'wheel':
+      return hasFlag(args, ['--user']) || hasFlag(args, ['--target'])
+        ? result({ subcommand, operations: [OPERATION.DEPENDENCY_INSTALL], requiresNetwork: true })
+        : result({ subcommand, operations: [OPERATION.DEPENDENCY_INSTALL], requiresNetwork: true })
+    case 'uninstall':
+      return result({ subcommand, operations: [OPERATION.GIT_WRITE] })
+    case 'list':
+    case 'show':
+    case 'freeze':
+    case 'check':
+      return result({ subcommand, operations: [OPERATION.GIT_READ] })
+    default:
+      return result({ subcommand, operations: [OPERATION.UNKNOWN] })
+  }
+}
+
+/** 分析 `uv` 子命令。 */
+function classifyUv({ args }: AdapterInput): AdapterOutcome {
+  const subcommand = (args.find((arg) => !isOption(arg)) ?? '').toLowerCase()
+  switch (subcommand) {
+    case 'sync':
+    case 'lock':
+      return result({ subcommand, operations: [OPERATION.DEPENDENCY_RESTORE], requiresNetwork: true })
+    case 'add':
+    case 'remove':
+    case 'pip':
+      return result({ subcommand, operations: [OPERATION.DEPENDENCY_INSTALL], requiresNetwork: true })
+    case 'run':
+    case 'build':
+      return result({ subcommand, operations: [OPERATION.BUILD] })
+    case 'pytest':
+      return result({ subcommand, operations: [OPERATION.TEST] })
+    default:
+      return result({ subcommand, operations: [OPERATION.UNKNOWN] })
+  }
+}
+
+/** 分析 `python`：只认 `-m` 后面那几种能明确分类的模块。 */
+function classifyPython({ args, options }: AdapterInput): AdapterOutcome {
+  if (args.includes('-m')) {
+    const module = args[args.indexOf('-m') + 1]
+    if (module === 'pytest') return result({ subcommand: 'pytest', operations: [OPERATION.TEST] })
+    // `-m pip` 剩下的参数就是一次普通的 `pip` 调用，交给 `pip` 适配器处理。
+    if (module === 'pip') return classifyPip({ program: 'pip', args: args.slice(args.indexOf('-m') + 2), options })
+    if (module === 'build') return result({ subcommand: 'build', operations: [OPERATION.BUILD] })
+  }
+  return result({ subcommand: null, operations: [OPERATION.UNKNOWN], targets: args.filter((arg) => !isOption(arg)).slice(0, 1) })
+}
+
+/** 分析 `vcpkg` 子命令。 */
+function classifyVcpkg({ args }: AdapterInput): AdapterOutcome {
+  const subcommand = (args.find((arg) => !isOption(arg)) ?? '').toLowerCase()
+  if (subcommand === 'install') return result({ subcommand, operations: [OPERATION.DEPENDENCY_INSTALL], requiresNetwork: true })
+  if (subcommand === 'list' || subcommand === 'search') return result({ subcommand, operations: [OPERATION.GIT_READ] })
+  return result({ subcommand, operations: [OPERATION.UNKNOWN] })
+}
+
+/** 分析 `conan` 子命令。 */
+function classifyConan({ args }: AdapterInput): AdapterOutcome {
+  const subcommand = (args.find((arg) => !isOption(arg)) ?? '').toLowerCase()
+  if (subcommand === 'install' || subcommand === 'create') {
+    return result({ subcommand, operations: [OPERATION.DEPENDENCY_INSTALL], requiresNetwork: true })
+  }
+  return result({ subcommand, operations: [OPERATION.UNKNOWN] })
+}
+
+/** 分析 `nuget` 子命令。 */
+function classifyNuget({ args }: AdapterInput): AdapterOutcome {
+  const subcommand = (args.find((arg) => !isOption(arg)) ?? '').toLowerCase()
+  if (subcommand === 'restore') return result({ subcommand, operations: [OPERATION.DEPENDENCY_RESTORE], requiresNetwork: true })
+  if (subcommand === 'install') return result({ subcommand, operations: [OPERATION.DEPENDENCY_INSTALL], requiresNetwork: true })
+  return result({ subcommand, operations: [OPERATION.UNKNOWN] })
+}
+
+/**
+ * `ccache` / `sccache` 会包装另一个编译器：拆出内部程序再交给对应的适配器。
+ */
+function classifyWrapper({ args, options }: AdapterInput): AdapterOutcome {
+  const inner = normaliseExecutable(args[0])
+  if (!inner) return result({ subcommand: 'wrapper', operations: [OPERATION.UNKNOWN] })
+  const adapter: AdapterFn | undefined = ADAPTERS[inner]
+  const innerArgs = args.slice(1)
+  const innerResult: Partial<AdapterOutcome> = adapter
+    ? adapter({ program: inner, args: innerArgs, options })
+    : { operations: [BUILD_PROGRAMS.has(inner) ? OPERATION.BUILD : OPERATION.UNKNOWN], targets: [] }
+  return result({
+    subcommand: `wrapper ${inner}`,
+    operations: innerResult.operations ?? [OPERATION.UNKNOWN],
+    targets: innerResult.targets ?? [],
+    requiresNetwork: innerResult.requiresNetwork === true,
+  })
+}
+
+/** 分析全局安装器：只有装到系统范围这一种语义。 */
+function classifyGlobalInstaller({ program }: AdapterInput): AdapterOutcome {
+  return result({ subcommand: program, operations: [OPERATION.GLOBAL_INSTALL], requiresNetwork: true })
+}
+
+/* ------------------------------------------------------------------ */
+/* 文件工具分析                                                       */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 分析一次宿主文件工具调用。
+ *
+ * @param toolName 宿主工具名
+ * @param args 工具参数
+ * @param options 工作区根目录与可选的注入函数
+ */
+export function analyseFsCall(toolName: string, args: Record<string, unknown>, options: AnalyseOptions): Analysis {
+  const kind = fileToolKind(toolName)
+  const rawTargets: string[] = []
+  const warnings: string[] = []
+  let parseOk = true
+  let patchDeletes = false
+  let patchMoves = false
+
+  const single = firstString(args, ['path', 'file_path', 'filePath', 'target', 'file', 'filename'])
+  if (single) rawTargets.push(single)
+  for (const key of ['paths', 'files', 'targets']) {
+    const value = args?.[key]
+    if (Array.isArray(value)) {
+      for (const entry of value) if (typeof entry === 'string') rawTargets.push(entry)
+    }
+  }
+  if (toolName.toLowerCase() === 'apply_patch') {
+    const patched = parsePatchTargets(args)
+    rawTargets.push(...patched.targets)
+    patchDeletes = patched.hasDelete
+    patchMoves = patched.hasMove
+    if (!patched.ok) {
+      parseOk = false
+      warnings.push('无法从补丁文本里完整列出全部补丁目标。')
+    }
+  }
+  if (rawTargets.length === 0) {
+    // 没有显式根目录的搜索同样会读取工作区。
+    const searchRoot = firstString(args, ['cwd', 'root', 'base'])
+    if (searchRoot) rawTargets.push(searchRoot)
+  }
+
+  const resolved = resolveTargets(dedupe(rawTargets), options)
+  const operations = operationsForFileTool(kind, toolName, { patchDeletes, patchMoves })
+
+  return aggregate({
+    toolKind: kind,
+    units: [
+      baseUnit({
+        executable: null,
+        operations,
+        targets: resolved.targets,
+        pathsWithinWorkspace: resolved.within,
+        parseOk,
+        warnings,
+      }),
+    ],
+    parseOk,
+    parseErrors: parseOk ? [] : ['patch-targets'],
+    warnings,
+    compound: false,
+    dynamic: false,
+    modifiesEnvironment: false,
+    invokesShell: false,
+    executable: null,
+    subcommand: null,
+  })
+}
+
+/**
+ * 把宿主工具名映射成粗分类。
+ *
+ * @param toolName 宿主工具名
+ */
+function fileToolKind(toolName: string): ToolKind {
+  switch (toolName.toLowerCase()) {
+    case 'read':
+    case 'read_image':
+      return TOOL_KIND.FS_READ
+    case 'glob':
+    case 'grep':
+      return TOOL_KIND.FS_SEARCH
+    case 'write':
+    case 'edit':
+    case 'apply_patch':
+    case 'str_replace_editor':
+    case 'multi_edit':
+      return TOOL_KIND.FS_WRITE
+    default:
+      return TOOL_KIND.UNKNOWN
+  }
+}
+
+/**
+ * 决定一次文件工具调用对应哪些操作。
+ *
+ * @param kind 工具粗分类
+ * @param toolName 宿主工具名
+ * @param patch 补丁里发现的删除/移动标记
+ */
+function operationsForFileTool(kind: ToolKind, toolName: string, patch: PatchFlags = {}): Operation[] {
+  const name = toolName.toLowerCase()
+  if (name === 'apply_patch') {
+    const operations: Operation[] = [OPERATION.FS_WRITE]
+    if (patch.patchDeletes) operations.push(OPERATION.FS_DELETE)
+    if (patch.patchMoves) operations.push(OPERATION.FS_MOVE)
+    return operations
+  }
+  if (name.startsWith('str_replace') || name === 'multi_edit') return [OPERATION.FS_WRITE]
+  switch (kind) {
+    case TOOL_KIND.FS_READ:
+      return [OPERATION.FS_READ]
+    case TOOL_KIND.FS_SEARCH:
+      return [OPERATION.FS_SEARCH]
+    case TOOL_KIND.FS_WRITE:
+      return [OPERATION.FS_WRITE]
+    default:
+      return [OPERATION.UNKNOWN]
+  }
+}
+
+/**
+ * 从统一补丁文本里取出被改动的路径。
+ *
+ * @param args 工具参数
+ */
+function parsePatchTargets(args: Record<string, unknown>): PatchTargets {
+  const text = [args?.patch, args?.input, args?.diff, args?.content]
+    .find((value) => typeof value === 'string' && value.length > 0)
+  if (typeof text !== 'string') return { ok: false, targets: [], hasDelete: false, hasMove: false }
+  const targets: string[] = []
+  let ok = true
+  let hasDelete = false
+  let hasMove = false
+  for (const line of text.split(/\r?\n/)) {
+    const match = /^\*\*\* (Update File|Add File|Delete File|Move to):\s*(.+?)\s*$/.exec(line)
+    if (match) {
+      if (match[1] === 'Delete File') hasDelete = true
+      if (match[1] === 'Move to') hasMove = true
+      targets.push(match[2])
+      continue
+    }
+    const unified = /^(?:\+\+\+|---)\s+(?:[ab]\/)?(.+?)\s*$/.exec(line)
+    if (unified && unified[1] !== '/dev/null') targets.push(unified[1])
+  }
+  if (targets.length === 0) ok = false
+  return { ok, targets, hasDelete, hasMove }
+}
+
+/**
+ * 按给定的键顺序找出第一个非空字符串。
+ *
+ * @param args 工具参数
+ * @param keys 依次尝试的键
+ */
+function firstString(args: Record<string, unknown>, keys: string[]): string | null {
+  for (const key of keys) {
+    const value = args?.[key]
+    if (typeof value === 'string' && value.trim() !== '') return value
+  }
+  return null
+}
+
+/* ------------------------------------------------------------------ */
+/* 通用助手                                                           */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 把原始目标字符串解析成绝对路径，并判断它们是否都在工作区内。
+ *
+ * @param rawTargets 原始目标字符串
+ * @param options 本次分析的选项（含 `-C` 给出的基准目录）
+ */
+function resolveTargets(rawTargets: string[], options: ScopedOptions): { targets: string[]; within: boolean } {
+  const targets: string[] = []
+  let within = true
+  for (const raw of rawTargets) {
+    if (typeof raw !== 'string' || raw.trim() === '') continue
+    if (isOption(raw)) continue
+    const resolved = resolveTarget(options.baseDir ?? options.workspaceRoot, raw)
+    if (resolved.absolute) targets.push(resolved.absolute)
+    if (!resolved.withinWorkspace) within = false
+  }
+  return { targets: dedupe(targets), within }
+}
+
+/**
+ * 把逐语句单元汇总成一份 `Analysis`。
+ *
+ * @param values 汇总字段与逐语句单元
+ */
+function aggregate(values: AggregateInput): AggregatedAnalysis {
+  const { units, ...extra } = values
+  const safeUnits: Unit[] = units.length > 0 ? units : [baseUnit({ parseOk: false, operations: [OPERATION.UNKNOWN] })]
+
+  const operations = dedupe(safeUnits.flatMap((unit) => unit.operations ?? []))
+  const analysis: AggregatedAnalysis = {
+    toolKind: extra.toolKind ?? TOOL_KIND.UNKNOWN,
+    executable: extra.executable ?? safeUnits[0]?.executable ?? null,
+    subcommand: extra.subcommand ?? safeUnits[0]?.subcommand ?? null,
+    operations: operations.length > 0 ? operations : [OPERATION.UNKNOWN],
+    targets: dedupe(safeUnits.flatMap((unit) => unit.targets ?? [])),
+    pathsWithinWorkspace: safeUnits.every((unit) => unit.pathsWithinWorkspace !== false),
+    parseOk: extra.parseOk !== false && safeUnits.every((unit) => unit.parseOk !== false),
+    parseErrors: extra.parseErrors ?? [],
+    warnings: dedupe([...(extra.warnings ?? []), ...safeUnits.flatMap((unit) => unit.warnings ?? [])]),
+    compound: extra.compound === true || safeUnits.length > 1,
+    dynamic: extra.dynamic === true,
+    requiresNetwork: extra.requiresNetwork === true || safeUnits.some((unit) => unit.requiresNetwork === true),
+    modifiesEnvironment: extra.modifiesEnvironment === true,
+    invokesShell: extra.invokesShell === true,
+    confidence: safeUnits.every((unit) => unit.parseOk !== false) ? 'high' : 'low',
+    units: safeUnits,
+  }
+  return analysis
+}
+
+/**
+ * 把一个适配器的输出整理成统一的结构。
+ *
+ * @param values 适配器识别到的字段
+ */
+function result(values: OutcomeInput): AdapterOutcome {
+  return {
+    subcommand: values.subcommand ?? null,
+    operations: values.operations ?? [OPERATION.UNKNOWN],
+    targets: values.targets ?? [],
+    requiresNetwork: values.requiresNetwork === true,
+    warnings: values.warnings ?? [],
+  }
+}
+
+/**
+ * 判断一个参数是不是选项；`-` 本身与负数不算选项。
+ *
+ * @param arg 单个参数
+ */
+function isOption(arg: string): boolean {
+  return typeof arg === 'string' && arg.startsWith('-') && arg !== '-' && !/^-\d/.test(arg)
+}
+
+/** `git` 里会吃掉下一个词作为取值的选项。 */
+const GIT_VALUE_OPTIONS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path'])
+
+/**
+ * 取出 `git` 的位置参数，跳过选项以及取值型选项后面的那个值。
+ *
+ * 否则 `git -C <dir> status` 会把目录当成子命令，整条命令就退化成 unknown。
+ */
+function gitPositionals(args: string[]): string[] {
+  const positionals: string[] = []
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index] as string
+    if (isOption(arg)) {
+      if (GIT_VALUE_OPTIONS.has(arg.toLowerCase())) index += 1
+      continue
+    }
+    positionals.push(arg)
+  }
+  return positionals
+}
+
+/**
+ * 找出第一个不是选项的词。
+ *
+ * @param args 参数列表
+ */
+function firstBareWord(args: string[]): string | null {
+  const found = args.find((arg) => !isOption(arg))
+  return found ? found.toLowerCase() : null
+}
+
+/**
+ * 判断参数里是否出现了给出的任一旗标。
+ *
+ * @param args 参数列表
+ * @param names 旗标名，大小写不敏感
+ */
+function hasFlag(args: string[], names: string[]): boolean {
+  const wanted = names.map((name) => name.toLowerCase())
+  const shortNames = wanted.filter((name) => name.length === 2 && name.startsWith('-'))
+  const longNames = wanted.filter((name) => !shortNames.includes(name))
+  for (const arg of args) {
+    if (!isOption(arg)) continue
+    const flag = arg.split('=', 1)[0].toLowerCase()
+    if (longNames.includes(flag)) return true
+    if (shortNames.includes(flag)) return true
+    // `-fdx`、`-Dx` 这类合并写的短旗标。
+    if (!flag.startsWith('--') && flag.length > 2 && shortNames.some((name) => flag.includes(name.slice(1)))) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * 收集第一个出现的选项名后面的值。
+ *
+ * @param args 参数列表
+ * @param names 选项名，大小写不敏感
+ */
+function optionValues(args: string[], names: string[]): string[] {
+  const wanted = names.map((name) => name.toLowerCase())
+  const values: string[] = []
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]
+    const [flag, inline] = arg.split('=', 2)
+    if (!wanted.includes(flag.toLowerCase())) continue
+    if (inline !== undefined) {
+      values.push(inline)
+      continue
+    }
+    const next = args[index + 1]
+    if (next !== undefined && !isOption(next)) values.push(next)
+  }
+  return values
+}
+
+/**
+ * 只取选项的第一个值，没有时返回 `null`。
+ *
+ * @param args 参数列表
+ * @param names 选项名，大小写不敏感
+ */
+function optionValue(args: string[], names: string[]): string | null {
+  return optionValues(args, names)[0] ?? null
+}
+
+/**
+ * 去掉 `null`/`undefined` 并去重，保持首次出现的顺序。
+ *
+ * @param values 待处理的值
+ */
+function dedupe<T>(values: Array<T | null | undefined>): T[] {
+  const unique = new Set<T>()
+  for (const value of values) {
+    if (value === null || value === undefined) continue
+    unique.add(value)
+  }
+  return [...unique]
+}
+
+/**
+ * 默认的目录判断：读不到就当作不是目录。
+ *
+ * @param path 待判断的路径
+ */
+export function defaultIsDirectory(path: string): boolean {
+  try {
+    return statSync(path).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 默认的存在性判断：读不到就当作不存在。
+ *
+ * @param path 待判断的路径
+ */
+export function defaultExists(path: string): boolean {
+  try {
+    return existsSync(path)
+  } catch {
+    return false
+  }
+}

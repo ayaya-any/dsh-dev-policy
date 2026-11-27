@@ -1,0 +1,88 @@
+# dsh-dev-policy —— Bundle 默认值。
+#
+# 本文件提供所有预设共享的安全默认值。合并顺序如下（越靠后优先级越高）：
+#
+#   1. config/default.yaml        （本文件，Bundle 内置，可信）
+#   2. config/<preset>.yaml       （Bundle 内置预设，可信）
+#   3. ${DSH_HOME}/dev-policy/config.yaml   （全局配置，用户管理，可信）
+#   4. ${WORKSPACE}/.dsh-dev-policy.yaml    （项目配置，不可信，只能收紧）
+#
+# 这里的任何内容都不会授予信任，也不会开放会话工作区之外的写入权限。
+schemaVersion: 1
+
+# 生效的策略预设：windows-dev | windows-strict | windows-build。
+# 实际取值由 dev_policy_status 报告。
+profile: windows-dev
+
+# 没有规则、也没有预设条目决定某操作时使用的兜底决策。
+# 引擎另外实现「无法验证即拒绝」：当调用目标或影响无法确认，且缺少执行时约束
+# 时，兜底会升级为 deny。
+defaults:
+  unknownTool: ask
+  unknownCommand: ask
+  parseError: ask
+  unmatched: ask
+
+workspace:
+  # 允许自动构建与测试的绝对根目录。留空表示所有工作区都不受信任，
+  # 此时构建与测试需要确认。
+  trustedRoots: []
+  # 在内置凭据、系统与程序目录保护之外追加的受保护路径，支持 * 与 **。
+  protectedPaths: []
+
+# 受信任的工具安装根目录。解析到这些根目录以及标准系统位置之外的程序，
+# 视为身份无法确认。
+tools:
+  trustedRoots: []
+
+policy:
+  # dsh-dev-policy 允许执行时使用的沙箱模式。danger-full-access 永远不接受，
+  # 写进这里属于配置错误。
+  sandboxModes:
+    - workspace-write
+    - read-only
+  # 单次 dev_exec 调用的默认超时与硬上限（毫秒）。实际生效值是它与宿主自身
+  # 限制中更严格的那个。
+  timeoutMs: 120000
+  maxTimeoutMs: 600000
+  # 原始 shell 工具（pwsh、bash、持久终端）永远不会被自动放行。
+  #   ask      —— 升级为宿主审批，由宿主决定
+  #   restrict —— 对 Agent 隐藏，强制走 dev_exec
+  shellTools: ask
+
+# AI 复核（Reviewer）。默认关闭：每一项原生审批都交给人工，行为与 0.4.0 一致。
+#
+# 只有下面四项同时成立时复核才会参与审批：
+#   enabled: true、mode: approve-for-me、provider 与 model 均非空。
+# 另外还需要会话在权限菜单里选中「开发策略审查」。任何一项不满足、配置校验失败、
+# Provider 出错、推理超时或输出不合规，都会回落到原生人工审批，绝不会自动放行。
+#
+# operations 只能从首批可复核动作里选取（目前只有 git commit，归类为 git-write）；
+# 写别的值属于配置错误。破坏性 Git 操作、联网、依赖安装、未知或复合命令仍然需要
+# 人工确认，规则与硬边界不变。
+review:
+  enabled: false
+  # ask-user：交给人工；approve-for-me：符合资格的请求先交给 Reviewer。
+  mode: ask-user
+  # 复核使用的 Provider 路由键与模型标识，例如 deepseek / deepseek-chat。
+  provider: ''
+  model: ''
+  # 单次推理的超时（毫秒）。超时后转人工审批。
+  timeoutMs: 15000
+  # 允许委托复核的操作清单；留空表示即使启用也没有可复核动作。
+  operations: []
+
+audit:
+  enabled: true
+  # 留空表示 ${DSH_HOME}/dev-policy/audit。
+  dir: ''
+  maxFileBytes: 4194304
+  retentionDays: 30
+  # 原始命令参数、环境变量值和工具输出永远不写审计。
+  includeArguments: false
+
+limits:
+  # 单路 dev_exec 输出面向模型的上限（字节）。
+  maxOutputBytes: 65536
+
+profiles: {}

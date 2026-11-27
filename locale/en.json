@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Development policy",
+    "description": "Adds an explicit allow, ask and deny policy to the tool pipeline and a controlled dev_exec entry that runs commands in the workspace sandbox with build, cache and temp directories. Pick the windows-dev (default), windows-strict or windows-build preset in ${DSH_HOME}/dev-policy/config.yaml; a project may only tighten that policy. An optional AI reviewer can decide a small, fixed set of pending approvals (currently git commit) once per request and falls back to human approval on any doubt, timeout or failure; it is off by default. Read state and reproduce decisions with dev_policy_status, dev_policy_explain and dev_policy_validate. Installation adds one tool and policy listener to every session in this profile; it does not change the configured sandbox mode or approval settings, and turning it off restores the previous tool pipeline."
+  }
+}
