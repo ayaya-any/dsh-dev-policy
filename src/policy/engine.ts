@@ -620,6 +620,16 @@ function presetDecision(context: EvaluationContext): PresetOutcome {
       ruleIds: [],
     }
   }
+  // strict 的联网拒绝也是结构性的，不能在复合命令里退化成一次人工确认。
+  const strictNetworkOperation = allUnitOperations.find((operation) => strictNetworkDenied(call.profile, operation))
+  if (strictNetworkOperation !== undefined && analysis?.requiresNetwork === true) {
+    return {
+      decision: DECISION.DENY,
+      reason: REASON.PRESET_DENY,
+      message: `${call.profile} 预设拒绝需要网络的依赖安装或远程写操作（${strictNetworkOperation}）。`,
+      ruleIds: [],
+    }
+  }
   if (decidingUnits.length === 0) {
     return fallbackDecision(REASON.FALLBACK_PARSE_ERROR, defaults.parseError, context,
       '无法安全分析该命令，因此不能自动放行。')

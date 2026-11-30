@@ -402,6 +402,10 @@ test('[regression] strict preset asks for network reads but denies network write
   assert.equal(decideStrict('git clone https://example.com/x.git').decision, 'ask')
   assert.equal(decideStrict('git push origin main').decision, 'deny')
   assert.equal(decideStrict('npm install example').decision, 'deny')
+  // 复合命令里的结构性联网拒绝不能被降级成一次人工确认。
+  assert.equal(decideStrict('git push origin main; git status').decision, 'deny')
+  assert.equal(decideStrict('npm install example; git status').decision, 'deny')
+  assert.equal(decideStrict('git fetch origin; git status').decision, 'ask')
 })
 
 test('[regression] degraded configuration never auto-allows', () => {
