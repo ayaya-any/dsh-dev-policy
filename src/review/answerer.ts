@@ -311,6 +311,9 @@ export function createReviewAnswerer(deps: ReviewAnswererDeps): ReviewAnswerer {
         model,
         promptVersion: REVIEW_PROMPT_VERSION,
         durationMs,
+        // 人工允许一次时不要把该操作加入“等价拒绝复用”，否则下一次同操作会被
+        // 静默自动拒绝。人工确认拒绝时才保留复用语义。
+        recordDenial: approval !== 'allowed-once',
       }, approval)
       return approval
     }

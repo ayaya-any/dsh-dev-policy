@@ -54,6 +54,13 @@ export interface ReviewSettlementInput {
   promptVersion: string
   /** 推理耗时（毫秒）。 */
   durationMs: number
+  /**
+   * 是否把这次拒绝记入“等价操作拒绝复用”集合。
+   *
+   * 默认 `true`；当人工允许一次覆盖了模型拒绝时传 `false`，避免下一次等价操作
+   * 被静默自动拒绝。
+   */
+  recordDenial?: boolean
 }
 
 /** 复核注册表。 */
@@ -259,7 +266,7 @@ export function createReviewRegistry(options: ReviewRegistryOptions = {}): Revie
         counters.denied += 1
         budget.consecutiveDenials += 1
         budget.window.push(true)
-        if (entry.fingerprint !== '') budget.denied.add(entry.fingerprint)
+        if (entry.fingerprint !== '' && input.recordDenial !== false) budget.denied.add(entry.fingerprint)
         break
       case 'human':
         counters.reviews += 1

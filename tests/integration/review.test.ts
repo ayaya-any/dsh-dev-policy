@@ -464,6 +464,14 @@ test('模型拒绝且 onDeny: ask-user 时，人工允许一次可覆盖', async
   const context = await approvalContext(host, 'c-override-deny')
   assert.equal(context.aiReview.status, 'denied', '审计仍保留模型的拒绝结论')
   assert.equal(context.aiReview.decision, 'deny')
+
+  // 人工允许一次不应把等价操作加入“复用拒绝”集合；第二次仍应重新走人工审批。
+  const second = execStub('c-override-deny-2', 'git commit -m "fix review"', agent)
+  await gate(host, second)
+  const secondResult = await approve(host, second, 'allowed-once')
+  assert.equal(secondResult.nextCalls, 1, '人工覆盖过的拒绝不得静默复用')
+  assert.equal(secondResult.outcome, 'allowed-once')
+  assert.equal(host.llmCalls.length, 2, '第二次仍需重新推理')
 })
 
 test('模型要求人工 → next()，并记录 human 结论', async () => {
