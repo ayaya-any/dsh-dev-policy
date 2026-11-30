@@ -18,7 +18,7 @@
 | 拒绝计数与覆盖（阶段 3） | 已实现每会话/每回合的连续拒绝计数、最近 50 次拒绝窗口、语义等价操作的拒绝复用与预算耗尽后回落人工。**用户发起的一次性覆盖尚未实现**：它依赖真实 Desktop 中的拒绝关联稳定后再开发。 | [注册表](../src/review/registry.ts) · [Answerer](../src/review/answerer.ts) |
 | 联动展示（阶段 4，部分） | 卡片现在展示脱敏的复核状态、原因码、模型与耗时，并在摘要里说明「为什么转人工」；没有复核结论时仍如实写「暂无 AI 复核结论」。单模型实机评测已完成，其它模型和打包矩阵待验收。 | [卡片复核分区](../src/client/index.ts) · [客户端测试](../tests/unit/client-approval.test.ts) |
 
-基线核对使用 Node `24.22.3` 执行 `npm test`。Host 与 Client 的 TypeScript 构建通过，8 个测试文件共 **223 项通过**。第一阶段的实机记录见第 6 节，第二阶段的自动化验收记录见第 6 节末。 [测试命令](../package.json) · [集成测试](../tests/integration/plugin.test.ts) · [复核集成测试](../tests/integration/review.test.ts)
+基线核对使用 Node `24.22.3` 执行 `npm test`。Host 与 Client 的 TypeScript 构建通过，8 个测试文件共 **235 项通过**。第一阶段的实机记录见第 6 节，第二阶段的自动化验收记录见第 6 节末。 [测试命令](../package.json) · [集成测试](../tests/integration/plugin.test.ts) · [复核集成测试](../tests/integration/review.test.ts)
 
 ## 2. 当前审批与执行链
 

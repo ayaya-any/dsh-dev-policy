@@ -264,16 +264,17 @@ const PATH_PROBES: ReadonlyArray<[string, string]> = Object.freeze([
  * 留下第二份注册。
  *
  * 没有组合出 `webServer`、或注册本身抛错（例如该前缀已被占用）时，只记一条警告并
- * 返回空 disposer：设置界面消失，但插件的策略能力完全保留。
+ * 返回 `null`：设置界面消失，但插件的策略能力完全保留；调用方据此把状态如实报告为
+ * “未注册”，而不是误报成功。
  *
  * @param deps 注册所需的宿主依赖
- * @returns 幂等的 disposer
+ * @returns 幂等的 disposer；注册失败时为 `null`
  */
-export function registerSettingsRoutes(deps: SettingsRouteDeps): () => void {
+export function registerSettingsRoutes(deps: SettingsRouteDeps): (() => void) | null {
   const webServer = getService(deps.ctx, 'webServer')
   if (webServer === undefined || typeof webServer.register !== 'function') {
     warnSafely(deps.logger, 'dsh-dev-policy: 未组合出 webServer，设置页面的 HTTP 接口保持不可用')
-    return () => {}
+    return null
   }
 
   const handler = createSettingsHandler(deps)
@@ -293,9 +294,9 @@ export function registerSettingsRoutes(deps: SettingsRouteDeps): () => void {
       : register()
   } catch (error) {
     warnSafely(deps.logger, 'dsh-dev-policy: 设置接口注册失败：' + messageOf(error))
-    return () => {}
+    return null
   }
-  if (typeof dispose !== 'function') return () => {}
+  if (typeof dispose !== 'function') return null
   // `dispose` 来自宿主边界（`any`）：收窄成明确的函数类型，卸载时只调用一次。
   const release: () => void = dispose as () => void
 

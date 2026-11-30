@@ -4,8 +4,9 @@
 #
 #   1. config/default.yaml        （本文件，Bundle 内置，可信）
 #   2. config/<preset>.yaml       （Bundle 内置预设，可信）
-#   3. ${DSH_HOME}/dev-policy/config.yaml   （全局配置，用户管理，可信）
-#   4. ${WORKSPACE}/.dsh-dev-policy.yaml    （项目配置，不可信，只能收紧）
+#   3. 插件行的 `config`          （部署补丁，可信）
+#   4. ${DSH_HOME}/dev-policy/config.yaml   （全局配置，用户管理，可信）
+#   5. ${WORKSPACE}/.dsh-dev-policy.yaml    （项目配置，不可信，只能收紧）
 #
 # 这里的任何内容都不会授予信任，也不会开放会话工作区之外的写入权限。
 schemaVersion: 1

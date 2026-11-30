@@ -47,6 +47,8 @@ interface FakeHostOptions {
   preset?: string
   /** 不组合 webServer，用来验证设置接口的降级路径。 */
   withoutWebServer?: boolean
+  /** 让 webServer.register 抛错，用来验证设置接口的失败路径。 */
+  webServerThrows?: boolean
 }
 
 /** 创建一个替身宿主：伪造的 Cordis 上下文与沙箱化 shell 执行器。 */
@@ -145,6 +147,7 @@ function createFakeHost(options: FakeHostOptions = {}) {
     },
     webServer: {
       register(route: any) {
+        if (options.webServerThrows === true) throw new Error('route already registered')
         routes.push(route)
         return () => {}
       },
@@ -332,6 +335,85 @@ test('[regression] allow rules cannot auto-approve incomplete or compound comman
     const result = evaluate({ call: callContext(), analysis: analyseExecCommand(command, { workspaceRoot: WORKSPACE }), config })
     assert.notEqual(result.decision, 'allow', command)
   }
+})
+
+test('[regression] compound commands keep their hard denials', () => {
+  for (const command of [
+    'git reset --hard HEAD; git status',
+    'git credential fill; git status',
+    'cargo install -g example; git status',
+  ]) {
+    const result = decideCommand(command)
+    assert.equal(result.decision, 'deny', command)
+  }
+})
+
+test('[regression] path aliases that cannot be parsed safely are hard-denied for file tools', () => {
+  for (const path of [
+    `${join(USER_PROFILE, '.npmrc')}::$DATA`,
+    'C:\\Users\\example\\.ssh \\id_rsa',
+    'C:\\Users\\example\\.ssh\\id_rsa::$DATA',
+  ]) {
+    const result = decideFileCall('read', { path })
+    assert.equal(result.decision, 'deny', path)
+    assert.equal(result.reason, 'deny-unsafe-path', path)
+  }
+})
+
+test('[regression] write forms in known tools cannot be auto-allowed', () => {
+  for (const command of [
+    'git config --unset core.hooksPath',
+    'git config --remove-section core',
+    'git branch --force main HEAD~1',
+    'git tag --force v1 HEAD~1',
+  ]) {
+    const result = decideCommand(command)
+    assert.equal(result.decision, 'ask', command)
+  }
+  for (const command of [
+    'cmake -P evil.cmake',
+    'npm config set registry https://example.com',
+    'npm config delete registry',
+  ]) {
+    const result = decideCommand(command)
+    assert.equal(result.decision, 'deny', command)
+  }
+  assert.equal(decideCommand('npm config get registry').decision, 'allow')
+  assert.equal(decideCommand('git config --get core.hooksPath').decision, 'allow')
+})
+
+test('[regression] strict preset asks for network reads but denies network writes and dependency installs', () => {
+  const strict = loadPolicyConfig({
+    workspaceRoot: WORKSPACE,
+    rowConfig: { profile: 'windows-strict' },
+    useCache: false,
+  })
+  assert.deepEqual(strict.errors, [])
+  const decideStrict = (command: string): PolicyResult => {
+    const analysis = analyseExecCommand(command, { workspaceRoot: WORKSPACE })
+    analysis.executables = analysis.executables?.map((identity) => ({ ...identity, trusted: true }))
+    return evaluate({
+      call: callContext({ profile: 'windows-strict' }),
+      analysis,
+      config: strict.config,
+    })
+  }
+  assert.equal(decideStrict('git fetch origin').decision, 'ask')
+  assert.equal(decideStrict('git clone https://example.com/x.git').decision, 'ask')
+  assert.equal(decideStrict('git push origin main').decision, 'deny')
+  assert.equal(decideStrict('npm install example').decision, 'deny')
+})
+
+test('[regression] degraded configuration never auto-allows', () => {
+  const config = cloneConfig(loaded.config)
+  config.degraded = true
+  const result = evaluate({
+    call: callContext(),
+    analysis: analyseExecCommand('git status', { workspaceRoot: WORKSPACE }),
+    config,
+  })
+  assert.equal(result.decision, 'ask')
+  assert.equal(result.reason, 'config-degraded')
 })
 
 test('[regression] untrusted executable paths cannot inherit git or tool-info allow', async () => {
@@ -1115,6 +1197,16 @@ test('没有 webServer 时不注册路由，也不影响插件激活', () => {
   assert.doesNotThrow(() => plugin.apply(host.ctx, {}))
   assert.equal(host.routes.length, 0)
   assert.ok(host.registered.some((definition) => definition.name === 'dev_exec'), '其余能力仍然可用')
+})
+
+test('[regression] 设置接口注册失败时，状态必须报告未注册而不是已注册', async () => {
+  const host = createFakeHost({ webServerThrows: true })
+  plugin.apply(host.ctx, {})
+  const tool = host.registered.find((definition) => definition.name === 'dev_policy_status')
+  assert.ok(tool)
+  const text = await tool.execute({}, { name: 'dev_policy_status', agent: agentStub() })
+  assert.match(String(text), /设置接口：未注册/)
+  assert.doesNotMatch(String(text), /设置接口：已注册/)
 })
 
 test('设置接口的 GET /state 返回可用的 JSON', async () => {

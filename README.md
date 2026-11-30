@@ -24,7 +24,7 @@
 | Node | `>=24.9.0`（宿主运行时 24.21.0） |
 | 沙箱 | 默认 `workspace-write`，Windows ACL 后端 |
 | shell 执行器 | `@deepseek-ai/dsh-pwsh-sandbox`（受约束的 PowerShell） |
-| 测试 | 214 个用例（8 个文件：单元 + 集成）在 Node 24.22.3 全部通过，包含真实 Windows Junction。Host 和 Client 严格模式构建通过 |
+| 测试 | 235 个用例（8 个文件：单元 + 集成）在 Node 24.22.3 全部通过，包含真实 Windows Junction。Host 和 Client 严格模式构建通过 |
 | Desktop 实机 | 三个审批按钮、两个设置入口、DeepSeek V4.1 Flash 的批准与拒绝、Provider 故障回落均已验证。见[实机记录](docs/auto-approval-design.md#第四阶段实机验收记录) |
 
 本插件依据的宿主契约记录在 [`docs/research/`](docs/research)：工具链路、shell 执行与沙箱、系统

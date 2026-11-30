@@ -148,7 +148,11 @@ export function readReviewConfig(config: unknown): ReviewConfigView {
 
 /** 判断部署是否已经具备启用复核的完整配置（不涉及本次请求）。 */
 export function isReviewConfigured(view: ReviewConfigView): boolean {
-  return view.enabled && view.mode === 'approve-for-me' && view.provider !== '' && view.model !== ''
+  return view.enabled
+    && view.mode === 'approve-for-me'
+    && view.provider !== ''
+    && view.model !== ''
+    && view.operations.length > 0
 }
 
 /**

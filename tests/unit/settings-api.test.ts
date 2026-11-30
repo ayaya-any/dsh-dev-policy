@@ -465,14 +465,20 @@ test('状态视图：配置诊断被投影成 path/message 两项', () => {
   assert.deepEqual(state.errors, [{ path: 'profiles.windows-dev', message: '缺少条目' }])
 })
 
-test('状态视图：webServer 缺失时注册退化为空操作而不是抛错', () => {
+test('状态视图：webServer 缺失时注册返回 null 而不是伪装成成功', () => {
   const ctx = fakeCtx()
   const original = ctx.get
   ctx.get = (name: string) => (name === 'webServer' ? undefined : original(name))
 
   const dispose = registerSettingsRoutes({ ctx, runtime: fakeRuntime(), version: '0.3.0', logger })
-  assert.equal(typeof dispose, 'function')
-  assert.equal(typeof dispose(), 'undefined')
+  assert.equal(dispose, null)
+})
+
+test('状态视图：webServer 注册抛错时返回 null 并保留错误', () => {
+  const ctx = fakeCtx({
+    webServerRegister: () => { throw new Error('route already registered') },
+  })
+  assert.equal(registerSettingsRoutes({ ctx, runtime: fakeRuntime(), version: '0.3.0', logger }), null)
 })
 
 test('保存接口：成功响应用新行配置计算状态，并写入预设级 shellTools', async () => {
@@ -523,6 +529,7 @@ test('保存接口：成功响应用新行配置计算状态，并写入预设�
     }
 
     const dispose = registerSettingsRoutes({ ctx, runtime, version: '0.5.0', logger })
+    assert.ok(dispose)
     assert.equal(typeof handler, 'function')
 
     const request: any = Readable.from([Buffer.from(JSON.stringify({

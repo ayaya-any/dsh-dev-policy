@@ -25,7 +25,7 @@ import {
 } from './contracts.js'
 import { isProtectedPath, isWithin, type ProtectedPathResult } from '../security/paths.js'
 import { resolveWorkspaceDirs } from '../environment/dirs.js'
-import { createAuditLog, looksSecret } from '../audit/log.js'
+import { createAuditLog, looksSecret, redact } from '../audit/log.js'
 import { createLlmReviewProvider, type ReviewProvider } from '../review/adapter.js'
 import { createReviewAnswerer } from '../review/answerer.js'
 import {
@@ -481,6 +481,9 @@ export function createRuntime(options: RuntimeOptions) {
       ? loaded.config.policy.sandboxModes.filter((mode: unknown): mode is string => typeof mode === 'string')
       : ['workspace-write']
 
+    // 同一回合里已经拒绝过语义等价的操作：资格检查本身不需要失败，记录一条
+    // `reuseDenial` 快照，由 Answerer 直接返回 `rejected`，不再调用模型。
+    const duplicateDenial = reviewRegistry.hasDuplicateDenial(identity.sessionId, turn, fingerprint)
     const verdict = evaluateReviewEligibility({
       command,
       tool: result.call.tool,
@@ -497,7 +500,7 @@ export function createRuntime(options: RuntimeOptions) {
       taskExcerpt,
       providerAvailable: currentReviewProvider() !== null,
       budgetExhausted: reviewRegistry.budgetExhausted(identity.sessionId, turn),
-      duplicateDenial: reviewRegistry.hasDuplicateDenial(identity.sessionId, turn, fingerprint),
+      duplicateDenial: false,
       secretLike: looksSecret(command),
     })
 
@@ -536,11 +539,12 @@ export function createRuntime(options: RuntimeOptions) {
       parseOk: analysis.parseOk !== false,
       taskExcerpt: taskExcerpt ?? '',
       fingerprint,
+      ...(duplicateDenial ? { reuseDenial: true } : {}),
       createdAt: now,
       expiresAt: now + REVIEW_RECORD_TTL_MS,
     }
     reviewRegistry.record(record)
-    return { eligible: true, reason: 'eligible', turn, fingerprint }
+    return { eligible: true, reason: duplicateDenial ? 'review-duplicate-denial' : 'eligible', turn, fingerprint }
   }
 
   /** 读一次调用的复核结论；读不到返回 `null`。 */
@@ -609,7 +613,7 @@ export function createRuntime(options: RuntimeOptions) {
       status: settlement.outcome,
       decision: settlement.decision,
       reasonCode: settlement.reasonCode,
-      reason: settlement.reason.slice(0, REVIEW_REASON_DISPLAY_MAX_CHARS),
+      reason: redact(settlement.reason, REVIEW_REASON_DISPLAY_MAX_CHARS),
       model: settlement.model,
       promptVersion: settlement.promptVersion,
       durationMs: settlement.durationMs,
@@ -966,7 +970,7 @@ export function createRuntime(options: RuntimeOptions) {
       helpers: helpersFor(workspaceRoot),
     }) as DecisionResult
     const caveats: string[] = []
-    if (loaded.degraded) caveats.push('某个配置层未通过校验，因此执行能力已停用')
+    if (loaded.degraded) caveats.push('某个配置层未通过校验，自动放行已停用，所有受管调用都需要人工确认')
     if (identity.sandboxMode === SANDBOX_MODE.UNKNOWN) caveats.push('当前上下文中无法解析出沙箱模式')
     if (analysis.dynamic) caveats.push('该命令使用了变量或生成的文本，真实调用无法与本次分析绑定')
     return {
@@ -1175,6 +1179,7 @@ function analysisFacts(analysis: Analysis): Record<string, any> {
     subcommand: extended.subcommand ?? null,
     operations: [...(extended.operations ?? [])],
     targets: [...(extended.targets ?? [])],
+    rejectedPaths: [...(extended.rejectedPaths ?? [])],
     pathsWithinWorkspace: extended.pathsWithinWorkspace !== false,
     parseOk: extended.parseOk !== false,
     compound: extended.compound === true,

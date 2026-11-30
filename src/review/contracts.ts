@@ -163,6 +163,8 @@ export interface ReviewRecord {
   taskExcerpt: string
   /** 语义等价判定用的操作指纹。 */
   fingerprint: string
+  /** 同一回合内已拒绝过等价操作：Answerer 直接复用拒绝，不再推理。 */
+  reuseDenial?: boolean
   /** 记录时间（毫秒时间戳）。 */
   createdAt: number
   /** 过期时间（毫秒时间戳）；过期后不再参与关联。 */

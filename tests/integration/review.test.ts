@@ -32,6 +32,8 @@ interface FakeHostOptions {
   llmThrows?: boolean
   /** 让模型流永不结束，用来验证超时。 */
   llmHangs?: boolean
+  /** 让模型流永不结束且完全忽略 abort，用来验证硬超时兜底。 */
+  llmNeverEnds?: boolean
   /** 每次 `ctx.llm.stream()` 被调用时执行；用来模拟等待期间的事实变化。 */
   llmOnCall?: () => void
   /** `review` 配置覆盖。 */
@@ -78,6 +80,15 @@ function hangingStream(signal: AbortSignal): AsyncIterable<any> {
         await new Promise<void>((resolve) => setTimeout(resolve, 10))
       }
       return
+    },
+  }
+}
+
+/** 造一个完全忽略 abort、永不结束的模型流（模拟不守规矩的 Provider）。 */
+function neverEndingStream(): AsyncIterable<any> {
+  return {
+    async *[Symbol.asyncIterator]() {
+      await new Promise<void>(() => {})
     },
   }
 }
@@ -159,6 +170,7 @@ function createFakeHost(options: FakeHostOptions = {}) {
         llmCalls.push(streamOptions)
         options.llmOnCall?.()
         if (options.llmThrows === true) throw new Error('provider down')
+        if (options.llmNeverEnds === true) return neverEndingStream()
         if (options.llmHangs === true) return hangingStream(streamOptions.signal)
         return streamOf(llmText, streamOptions.signal)
       },
@@ -425,11 +437,12 @@ test('模型拒绝 → rejected，并复用同一等价操作的拒绝结论', a
   assert.equal(denied.nextCalls, 0)
   assert.equal(host.llmCalls.length, 1)
 
-  // 同一回合里语义等价的另一个 commit：复用拒绝，不再推理。
+  // 同一回合里语义等价的另一个 commit：复用拒绝，不再推理，也不再询问人工。
   const second = execStub('c-deny-2', 'git commit -m "fix review"', agent)
   await gate(host, second)
   const reused = await approve(host, second)
-  assert.equal(reused.nextCalls, 1, '等价操作的重复请求交回人工，不发起第二次推理')
+  assert.equal(reused.outcome, 'rejected')
+  assert.equal(reused.nextCalls, 0, '等价操作的重复请求直接复用拒绝，不再询问人工')
   assert.equal(host.llmCalls.length, 1)
 })
 
@@ -558,8 +571,24 @@ test('宿主取消时按原生 cancel 结算，迟到的模型输出被丢弃', 
   )
   assert.equal(outcome, 'cancelled')
   assert.equal(state.nextCalls, 0, '取消不应再询问人工')
+  assert.equal(host.llmCalls.length, 0, '已取消的请求不应再调用模型')
   const context = await approvalContext(host, 'c-cancel')
   assert.equal(context.aiReview.status, 'cancelled')
+})
+
+test('Provider 忽略 abort 时，复核仍由独立的硬超时兜底并回到人工', async () => {
+  const host = createFakeHost({ llmNeverEnds: true, review: { timeoutMs: 1000 } })
+  plugin.apply(host.ctx, rowConfig())
+  const agent = agentStub()
+  const exec = execStub('c-ignore-abort', 'git commit -m "fix review"', agent)
+  await gate(host, exec)
+
+  const started = Date.now()
+  const result = await approve(host, exec)
+  assert.equal(result.nextCalls, 1, '超时后必须回到人工应答')
+  assert.equal(result.outcome, 'allowed-once')
+  assert.equal(host.llmCalls.length, 1)
+  assert.ok(Date.now() - started < 5000, '不能在永不结束的 Provider 上挂死')
 })
 
 test('审批请求越过原回合时转人工', async () => {

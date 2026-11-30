@@ -104,6 +104,36 @@ export function createReviewAnswerer(deps: ReviewAnswererDeps): ReviewAnswerer {
     const record = deps.registry.take({ sessionId, agentId, toolName, callId })
     if (record === null) return next()
 
+    // 同一回合内已经拒绝过语义等价的操作：直接复用拒绝结论，不再调用模型，
+    // 也不把请求重新交给人工。这是 README/设计里的 duplicate-denial 路径。
+    if (record.reuseDenial === true) {
+      settleWith(record, {
+        outcome: 'duplicate-denial',
+        decision: null,
+        reasonCode: null,
+        reason: '同一回合内等价操作已被复核拒绝，复用该结论',
+        model: null,
+        promptVersion: REVIEW_PROMPT_VERSION,
+        durationMs: 0,
+      }, 'rejected')
+      return 'rejected'
+    }
+
+    // 请求在进入复核前就已经被宿主取消：不要发起推理，否则会为一次已取消的
+    // 操作用户命令原文和任务摘录送给模型。
+    if (request?.signal?.aborted === true) {
+      settleWith(record, {
+        outcome: 'cancelled',
+        decision: null,
+        reasonCode: null,
+        reason: '审批请求在复核开始前已被取消',
+        model: null,
+        promptVersion: REVIEW_PROMPT_VERSION,
+        durationMs: 0,
+      }, 'cancelled')
+      return 'cancelled'
+    }
+
     const startedAt = clock.now()
 
     // ---- 等待前的事实复核：配置、会话选择、工作区、沙箱 --------------------
@@ -134,8 +164,12 @@ export function createReviewAnswerer(deps: ReviewAnswererDeps): ReviewAnswerer {
     combined.signal.addEventListener('abort', onAbort, { once: true })
 
     let result
+    let timeoutTimer: ReturnType<typeof setTimeout> | undefined
     try {
-      result = await provider.review({
+      // `createTimeoutSignal` 只是协作式的：如果 Provider 不理会 signal，await 会
+      // 永远挂住，而本监听器是 prepend，用户连原生审批卡片都看不到。因此这里再用
+      // 一个独立的 Promise.race 做硬超时兜底；迟到的结果只被忽略。
+      const reviewPromise = Promise.resolve().then(() => provider.review({
         provider: view.provider,
         model: view.model,
         sessionId,
@@ -148,8 +182,45 @@ export function createReviewAnswerer(deps: ReviewAnswererDeps): ReviewAnswerer {
         })),
         timeoutMs: view.timeoutMs,
         signal: combined.signal,
-      })
+      }))
+      const raced = await Promise.race([
+        reviewPromise.then(
+          (value) => ({ kind: 'result' as const, value }),
+          (error) => ({ kind: 'error' as const, error }),
+        ),
+        new Promise<{ kind: 'timeout' }>((resolve) => {
+          // 这个计时器必须保持 ref：它本身就是兜底，`unref` 会让事件循环在
+          // Provider 永不结束时提前退出，审批请求反而永远不返回。
+          timeoutTimer = setTimeout(() => resolve({ kind: 'timeout' }), view.timeoutMs)
+        }),
+      ])
+      if (raced.kind === 'timeout') {
+        settleWith(record, {
+          outcome: 'timeout',
+          decision: null,
+          reasonCode: null,
+          reason: '复核推理超时',
+          model: `${view.provider}:${view.model}`,
+          promptVersion: REVIEW_PROMPT_VERSION,
+          durationMs: Math.max(0, clock.now() - startedAt),
+        }, null)
+        return next()
+      }
+      if (raced.kind === 'error') {
+        settleWith(record, {
+          outcome: 'provider-error',
+          decision: null,
+          reasonCode: null,
+          reason: redact(messageOf(raced.error), 200),
+          model: `${view.provider}:${view.model}`,
+          promptVersion: REVIEW_PROMPT_VERSION,
+          durationMs: Math.max(0, clock.now() - startedAt),
+        }, null)
+        return next()
+      }
+      result = raced.value
     } finally {
+      if (timeoutTimer !== undefined) clearTimeout(timeoutTimer)
       combined.signal.removeEventListener('abort', onAbort)
       combined.dispose()
       timeout.dispose()

@@ -183,6 +183,7 @@ test('readReviewConfig 对畸形输入退回默认值并夹紧超时', () => {
   assert.deepEqual(readReviewConfig({ review: { operations: ['git-write', 'git-write', 3, ''] } }).operations, ['git-write'])
   assert.equal(readReviewConfig({ review: { mode: 'bogus' } }).mode, 'ask-user')
   assert.equal(isReviewConfigured(readReviewConfig(reviewConfig())), true)
+  assert.equal(isReviewConfigured(readReviewConfig(reviewConfig({ operations: [] }))), false, '没有可复核操作不算生效')
 })
 
 /* ------------------------------------------------------------------ */

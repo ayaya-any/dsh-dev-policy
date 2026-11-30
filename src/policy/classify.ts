@@ -113,6 +113,8 @@ interface Unit {
   operations: Operation[]
   /** 解析出的绝对目标路径。 */
   targets: string[]
+  /** 无法安全解析的目标（ADS、尾随点/空格、设备路径等）。 */
+  rejectedPaths: string[]
   /** 全部目标都在工作区内。 */
   pathsWithinWorkspace: boolean
   /** 这条语句本身是否解析成功。 */
@@ -271,6 +273,7 @@ function analyseStatement(statement: Statement, parsed: ParsedShell, options: Sc
     subcommand: adapted.subcommand ?? null,
     operations: dedupe(adapted.operations?.length ? adapted.operations : [OPERATION.UNKNOWN]),
     targets: resolved.targets,
+    rejectedPaths: resolved.rejected,
     pathsWithinWorkspace: resolved.within,
     requiresNetwork: adapted.requiresNetwork === true,
     warnings: adapted.warnings ?? [],
@@ -289,6 +292,7 @@ function baseUnit(values: Partial<Unit> = {}): Unit {
     subcommand: null,
     operations: [OPERATION.UNKNOWN],
     targets: [],
+    rejectedPaths: [],
     pathsWithinWorkspace: true,
     parseOk: true,
     dynamic: false,
@@ -371,7 +375,8 @@ function classifyGit({ args, options }: AdapterInput): AdapterOutcome {
     case 'branch':
     case 'tag': {
       const listing = hasFlag(args, ['-l', '--list', '-a', '--all', '-r', '--remotes', '-v', '--verbose'])
-      const destructive = hasFlag(args, ['-d', '-D', '--delete', '-m', '-M', '--move'])
+      // `--force`/`-f` 会把已有分支或标签移到另一个提交，属于改写引用，不是“创建”。
+      const destructive = hasFlag(args, ['-d', '-D', '--delete', '-m', '-M', '--move', '-f', '--force'])
       if (destructive) return result({ subcommand, operations: [OPERATION.GIT_WRITE] })
       if (listing || rest.length === 0) return result({ subcommand, operations: [OPERATION.GIT_READ] })
       // 新建的分支名不是文件系统路径，因此永远不会成为目标。
@@ -471,7 +476,11 @@ function classifyGitAdd(subcommand: string, files: string[], options: ScopedOpti
     if (file === '.' || file === '*' || file.endsWith('/') || /[*?[\]]/.test(file)) {
       return result({ subcommand, operations: [OPERATION.GIT_WRITE] })
     }
-    if (options.isDirectory?.(file) === true) {
+    // `git add` 的目录参数是相对当前工作目录（或 `-C` 基准）的；必须解析成绝对
+    // 路径再问注入的判定函数，否则 Desktop 里 process.cwd() 不是会话工作区时，
+    // 目录会被当成单个文件而直接放行。
+    const resolved = resolveTarget(options.baseDir ?? options.workspaceRoot, file)
+    if (options.isDirectory?.(resolved.absolute) === true) {
       return result({ subcommand, operations: [OPERATION.GIT_WRITE] })
     }
   }
@@ -488,7 +497,14 @@ function classifyGitAdd(subcommand: string, files: string[], options: ScopedOpti
 function classifyGitConfig(subcommand: string, args: string[], positionals: string[]): AdapterOutcome {
   const scope = hasFlag(args, ['--global', '--system'])
   const reading = hasFlag(args, ['--get', '--get-all', '--get-regexp', '-l', '--list'])
+  // 这些写法都会写 `.git/config`；`positionals.length <= 1` 不能作为只读判据，
+  // 因为 `git config --unset key` / `--remove-section section` 也只有一个位置参数。
+  const writing = hasFlag(args, [
+    '--unset', '--unset-all', '--add', '--replace-all',
+    '--rename-section', '--remove-section', '--edit', '-e',
+  ])
   if (scope) return result({ subcommand: 'config', operations: [OPERATION.GIT_GLOBAL_CONFIG] })
+  if (writing) return result({ subcommand: 'config', operations: [OPERATION.GIT_WRITE] })
   if (reading || positionals.length <= 1) return result({ subcommand: 'config', operations: [OPERATION.GIT_READ] })
   return result({ subcommand: 'config', operations: [OPERATION.GIT_WRITE] })
 }
@@ -569,9 +585,18 @@ function classifyNpm({ args }: AdapterInput): AdapterOutcome {
     case 'outdated':
     case 'view':
     case 'why':
-    case 'config':
     case 'get':
       return result({ subcommand, operations: [OPERATION.GIT_READ] })
+    case 'config': {
+      // `npm config get/list` 只读；`set/delete/edit` 会改写 `.npmrc`（默认是用户级
+      // 配置文件，在工作区之外），不能和读取共用同一个放行分支。
+      const positionals = args.filter((arg) => !isOption(arg)).map((arg) => arg.toLowerCase())
+      const action = positionals[1] ?? ''
+      if (['set', 'delete', 'del', 'edit', 'fix', 'rm', 'remove'].includes(action)) {
+        return result({ subcommand, operations: [OPERATION.ENVIRONMENT_MODIFY] })
+      }
+      return result({ subcommand, operations: [OPERATION.GIT_READ] })
+    }
     default:
       return result({ subcommand, operations: [OPERATION.UNKNOWN] })
   }
@@ -589,8 +614,17 @@ function classifyCmake({ args }: AdapterInput): AdapterOutcome {
     const targets = [...optionValues(args, ['-B', '--build-dir'])]
     return result({ subcommand: 'configure', operations: [OPERATION.BUILD], targets })
   }
-  if (hasFlag(args, ['-P', '--help', '--version'])) {
-    return result({ subcommand: null, operations: [OPERATION.GIT_READ] })
+  if (hasFlag(args, ['-P'])) {
+    // `cmake -P script.cmake` 会执行任意 CMake 脚本（`execute_process` 可启动进程），
+    // 不能当成只读的 Git 操作放行。
+    return result({
+      subcommand: null,
+      operations: [OPERATION.SCRIPT_EXEC],
+      warnings: ['`cmake -P` 会执行脚本，属于任意脚本执行入口。'],
+    })
+  }
+  if (hasFlag(args, ['--help', '--version', '-h'])) {
+    return result({ subcommand: null, operations: [OPERATION.TOOL_INFO] })
   }
   return result({ subcommand: null, operations: [OPERATION.UNKNOWN] })
 }
@@ -800,6 +834,7 @@ export function analyseFsCall(toolName: string, args: Record<string, unknown>, o
         executable: null,
         operations,
         targets: resolved.targets,
+        rejectedPaths: resolved.rejected,
         pathsWithinWorkspace: resolved.within,
         parseOk,
         warnings,
@@ -921,17 +956,24 @@ function firstString(args: Record<string, unknown>, keys: string[]): string | nu
  * @param rawTargets 原始目标字符串
  * @param options 本次分析的选项（含 `-C` 给出的基准目录）
  */
-function resolveTargets(rawTargets: string[], options: ScopedOptions): { targets: string[]; within: boolean } {
+function resolveTargets(rawTargets: string[], options: ScopedOptions): { targets: string[]; rejected: string[]; within: boolean } {
   const targets: string[] = []
+  const rejected: string[] = []
   let within = true
   for (const raw of rawTargets) {
     if (typeof raw !== 'string' || raw.trim() === '') continue
     if (isOption(raw)) continue
     const resolved = resolveTarget(options.baseDir ?? options.workspaceRoot, raw)
+    // `resolveTarget` 把 ADS、尾随点/空格、设备路径与盘符相对路径都判成 reason；
+    // 这些输入永远不会被“清洗”成另一个安全目标，因此必须作为硬拒绝事实保留下来。
+    // `outside-workspace` 是正常的越界事实，不是路径别名，由引擎按读写方向处理。
+    if (resolved.reason !== null && resolved.reason !== undefined && resolved.reason !== 'outside-workspace') {
+      rejected.push(raw)
+    }
     if (resolved.absolute) targets.push(resolved.absolute)
     if (!resolved.withinWorkspace) within = false
   }
-  return { targets: dedupe(targets), within }
+  return { targets: dedupe(targets), rejected: dedupe(rejected), within }
 }
 
 /**
@@ -950,6 +992,7 @@ function aggregate(values: AggregateInput): AggregatedAnalysis {
     subcommand: extra.subcommand ?? safeUnits[0]?.subcommand ?? null,
     operations: operations.length > 0 ? operations : [OPERATION.UNKNOWN],
     targets: dedupe(safeUnits.flatMap((unit) => unit.targets ?? [])),
+    rejectedPaths: dedupe(safeUnits.flatMap((unit) => unit.rejectedPaths ?? [])),
     pathsWithinWorkspace: safeUnits.every((unit) => unit.pathsWithinWorkspace !== false),
     parseOk: extra.parseOk !== false && safeUnits.every((unit) => unit.parseOk !== false),
     parseErrors: extra.parseErrors ?? [],

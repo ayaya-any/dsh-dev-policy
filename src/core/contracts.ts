@@ -33,6 +33,7 @@ export type Operation =
   | 'test'
   | 'dependency-install'
   | 'dependency-restore'
+  | 'script-exec'
   | 'environment-modify'
   | 'global-install'
   | 'git-global-config'
@@ -93,6 +94,8 @@ export interface Analysis {
   operations: Operation[]
   /** 该调用会读取、写入或删除的绝对路径。 */
   targets: string[]
+  /** 无法被安全解析（ADS、尾随点/空格、设备路径等）的目标，命中即硬拒绝。 */
+  rejectedPaths?: string[]
   /** 所有目标都位于工作区根目录之内。 */
   pathsWithinWorkspace: boolean
   /** 输入无法安全解析时为 `false`。 */
@@ -179,6 +182,7 @@ export const OPERATION = Object.freeze(
     TEST: 'test',
     DEPENDENCY_INSTALL: 'dependency-install',
     DEPENDENCY_RESTORE: 'dependency-restore',
+    SCRIPT_EXEC: 'script-exec',
     ENVIRONMENT_MODIFY: 'environment-modify',
     GLOBAL_INSTALL: 'global-install',
     GIT_GLOBAL_CONFIG: 'git-global-config',
@@ -227,6 +231,8 @@ export const REASON = Object.freeze({
   DENY_SANDBOX_UNAVAILABLE: 'deny-sandbox-unavailable',
   DENY_COMPAT: 'deny-incompatible-host',
   DENY_DYNAMIC: 'deny-unanalysable-call',
+  DENY_UNSAFE_PATH: 'deny-unsafe-path',
+  DENY_SCRIPT_EXECUTION: 'deny-script-execution',
   // 规则层。
   RULE_ALLOW: 'rule-allow',
   RULE_ASK: 'rule-ask',
@@ -235,6 +241,7 @@ export const REASON = Object.freeze({
   PRESET_ALLOW: 'preset-allow',
   PRESET_DENY: 'preset-deny',
   PRESET_DEFAULT: 'preset-default',
+  CONFIG_DEGRADED: 'config-degraded',
   RAW_SHELL_ASK: 'raw-shell-requires-approval',
   // 兜底。
   FALLBACK_UNKNOWN_TOOL: 'fallback-unknown-tool',
@@ -263,6 +270,8 @@ export const HARD_BOUNDARY_REASONS = Object.freeze([
   REASON.DENY_SANDBOX_UNAVAILABLE,
   REASON.DENY_COMPAT,
   REASON.DENY_DYNAMIC,
+  REASON.DENY_UNSAFE_PATH,
+  REASON.DENY_SCRIPT_EXECUTION,
 ])
 
 /**

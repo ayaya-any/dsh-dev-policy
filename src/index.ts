@@ -287,7 +287,7 @@ export function apply(ctx: any, config: Record<string, unknown> = {}): void {
         scope.effect(() => disposeRoutes, 'dev-policy: 设置接口')
         runtime.setSettingsRoute?.({ registered: true, path: '/dsh-dev-policy-7342' })
       } else {
-        runtime.setSettingsRoute?.({ registered: false, path: '/dsh-dev-policy-7342', error: '注册返回了空 disposer' })
+        runtime.setSettingsRoute?.({ registered: false, path: '/dsh-dev-policy-7342', error: '未组合 webServer 或注册失败（详见插件日志）' })
       }
     } catch (error) {
       runtime.setSettingsRoute?.({ registered: false, path: '/dsh-dev-policy-7342', error: messageOf(error) })

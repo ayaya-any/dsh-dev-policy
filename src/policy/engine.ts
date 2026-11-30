@@ -54,8 +54,17 @@ const NETWORK_OPERATIONS: Set<string> = new Set([
   OPERATION.DEPENDENCY_RESTORE,
 ])
 
-/** 会拒绝“已被证实需要联网的依赖操作”的预设。 */
-const NETWORK_DENIED_PRESETS: Set<string> = new Set([PRESET.STRICT])
+/** strict 下必须直接拒绝的联网操作：依赖安装/还原与远程写（push、pull 等）。 */
+const STRICT_NETWORK_DENIED_OPERATIONS: Set<string> = new Set([
+  OPERATION.DEPENDENCY_INSTALL,
+  OPERATION.DEPENDENCY_RESTORE,
+  OPERATION.GIT_REMOTE_WRITE,
+])
+
+/** 该预设是否拒绝这个需要联网的操作。 */
+function strictNetworkDenied(profile: string, operation: string): boolean {
+  return profile === PRESET.STRICT && STRICT_NETWORK_DENIED_OPERATIONS.has(operation)
+}
 
 /** 一条策略决策。`allow` 只表示本插件没有异议，仍要经过宿主审批与沙箱。 */
 export type Decision = 'allow' | 'ask' | 'deny'
@@ -106,6 +115,8 @@ export interface Analysis {
   operations: string[]
   /** 本次调用会读取、写入或删除的绝对路径。 */
   targets: string[]
+  /** 无法安全解析（ADS、尾随点/空格、设备路径等）的目标；命中即硬拒绝。 */
+  rejectedPaths?: string[]
   /** 所有目标都在工作区根目录之内。 */
   pathsWithinWorkspace: boolean
   /** 输入无法安全解析时为 false。 */
@@ -144,6 +155,8 @@ export interface Unit {
   operations?: string[]
   /** 涉及的目标路径。 */
   targets?: string[]
+  /** 无法安全解析的目标路径。 */
+  rejectedPaths?: string[]
   /** 目标是否都在工作区内。 */
   pathsWithinWorkspace?: boolean
   /** 该段能否被安全解析。 */
@@ -371,6 +384,7 @@ export function unitsOf(analysis: Analysis): Unit[] {
       subcommand: analysis?.subcommand ?? null,
       operations: analysis?.operations ?? [OPERATION.UNKNOWN],
       targets: analysis?.targets ?? [],
+      rejectedPaths: analysis?.rejectedPaths ?? [],
       pathsWithinWorkspace: analysis?.pathsWithinWorkspace !== false,
       parseOk: analysis?.parseOk !== false,
       dynamic: analysis?.dynamic === true,
@@ -407,7 +421,20 @@ function firstHardBoundary(context: EvaluationContext): BoundaryDecision | null 
   }
 
   for (const unit of units) {
-    if (!unit.parseOk) continue
+    // 无法安全解析的路径（ADS、尾随点/空格、设备路径、盘符相对路径）不能因为
+    // “不是写操作”或“整条命令不可解析”就放行；它们必须作为硬拒绝事实处理。
+    if (Array.isArray(unit.rejectedPaths) && unit.rejectedPaths.length > 0) {
+      return boundary(
+        REASON.DENY_UNSAFE_PATH,
+        `已拒绝：${describeTargets(unit.rejectedPaths)} 使用了无法安全解析的路径写法（备用数据流、尾随点/空格或设备路径）。`,
+      )
+    }
+    if (unit.operations?.includes(OPERATION.SCRIPT_EXEC)) {
+      return boundary(REASON.DENY_SCRIPT_EXECUTION, '该命令会执行项目内的脚本文件，无法证明脚本内容受策略约束。')
+    }
+
+    // 硬边界按单元计算，且不再以 parseOk 为前置条件：复合命令中的危险段不能
+    // 因为“整条命令不可完整解析”而降级为一次人工确认。
     const mutating = isMutatingUnit(unit) || isFsWriteTool(call.tool)
     if (Array.isArray(unit.targets) && unit.targets.length > 0) {
       // 写入必须留在工作区内；读取可以看向工作区之外，但凭据库永不可读，
@@ -526,10 +553,15 @@ function escalate(decision: Decision, context: EvaluationContext): Escalation {
   const operations = context.units.flatMap((unit) => unit.operations ?? [])
   const behavior: ProfileBehavior = config?.profiles?.[call.profile]?.behavior ?? {}
 
-  if (decision !== DECISION.DENY && NETWORK_DENIED_PRESETS.has(call.profile)
-      && analysis.requiresNetwork && operations.some((operation) => NETWORK_OPERATIONS.has(operation))) {
-    return { decision: DECISION.DENY, extra: 'network-denied-by-preset',
-      message: `\`${call.profile}\` 预设拒绝需要网络的依赖操作。` }
+  if (decision !== DECISION.DENY && call.profile === PRESET.STRICT && analysis.requiresNetwork === true) {
+    if (operations.some((operation) => strictNetworkDenied(call.profile, operation))) {
+      return { decision: DECISION.DENY, extra: 'network-denied-by-preset',
+        message: `\`${call.profile}\` 预设拒绝需要网络的依赖安装或远程写操作。` }
+    }
+    if (decision === DECISION.ALLOW && operations.some((operation) => NETWORK_OPERATIONS.has(operation))) {
+      return { decision: DECISION.ASK, extra: 'network-requires-approval',
+        message: `\`${call.profile}\` 预设要求确认需要网络的 Git 读取操作。` }
+    }
   }
 
   if (decision === DECISION.ALLOW) {
@@ -542,11 +574,18 @@ function escalate(decision: Decision, context: EvaluationContext): Escalation {
         }
       }
       if (NETWORK_OPERATIONS.has(operation) && analysis?.requiresNetwork === true) {
-        if (NETWORK_DENIED_PRESETS.has(call.profile)) {
+        if (strictNetworkDenied(call.profile, operation)) {
           return {
             decision: DECISION.DENY,
             extra: 'network-denied-by-preset',
-            message: `\`${call.profile}\` 预设拒绝需要网络的依赖操作。`,
+            message: `\`${call.profile}\` 预设拒绝需要网络的依赖安装或远程写操作。`,
+          }
+        }
+        if (call.profile === PRESET.STRICT) {
+          return {
+            decision: DECISION.ASK,
+            extra: 'network-requires-approval',
+            message: `\`${call.profile}\` 预设要求确认需要网络的 Git 读取操作。`,
           }
         }
         if (behavior.preferOfflineDependencies === true && operation === OPERATION.DEPENDENCY_INSTALL) {
@@ -569,6 +608,18 @@ function presetDecision(context: EvaluationContext): PresetOutcome {
   const behavior: ProfileBehavior = profileConfig?.behavior ?? {}
 
   const decidingUnits = units.filter((unit) => unit.parseOk !== false)
+  // 复合/不完整命令仍可能拆出明确的 deny 操作（例如 `git reset --hard; git status`）。
+  // 这些预设级拒绝不能因为整条命令不可完整解析就降级成 ask。
+  const allUnitOperations = units.flatMap((unit) => unit.operations ?? [])
+  const presetDenied = allUnitOperations.find((operation) => operationPolicy[operation] === DECISION.DENY)
+  if (presetDenied !== undefined) {
+    return {
+      decision: DECISION.DENY,
+      reason: REASON.PRESET_DENY,
+      message: `${call.profile} 预设拒绝该操作（${presetDenied}）。`,
+      ruleIds: [],
+    }
+  }
   if (decidingUnits.length === 0) {
     return fallbackDecision(REASON.FALLBACK_PARSE_ERROR, defaults.parseError, context,
       '无法安全分析该命令，因此不能自动放行。')
@@ -588,9 +639,12 @@ function presetDecision(context: EvaluationContext): PresetOutcome {
         reasons.push('untrusted-workspace')
       }
       if (NETWORK_OPERATIONS.has(operation) && unit.requiresNetwork === true) {
-        if (NETWORK_DENIED_PRESETS.has(call.profile)) {
+        if (strictNetworkDenied(call.profile, operation)) {
           decision = DECISION.DENY
           reasons.push('network-denied-by-preset')
+        } else if (call.profile === PRESET.STRICT && decision === DECISION.ALLOW) {
+          decision = DECISION.ASK
+          reasons.push('network-requires-approval')
         } else if (behavior.preferOfflineDependencies === true && decision === DECISION.ALLOW) {
           decision = DECISION.ASK
           reasons.push('prefer-offline')
@@ -720,6 +774,13 @@ function makeResult(
     decision = DECISION.ASK
     reason = REASON.FALLBACK_PARSE_ERROR
     message = '复合、动态或解析不完整的命令需要确认，允许规则不能自动放行。'
+  }
+  // 配置降级（某一层未通过校验）时不能继续自动放行：丢弃的层可能包含 deny 规则
+  // 或额外的受保护路径，继续 allow 就等于 fail-open。这里把 allow 统一升级为 ask。
+  if (decision === DECISION.ALLOW && context.config?.degraded === true) {
+    decision = DECISION.ASK
+    reason = REASON.CONFIG_DEGRADED
+    message = '配置层校验失败，自动放行已停用；请用 `dev_policy_validate` 修复配置后重试。'
   }
   if (decision === DECISION.ALLOW && context.analysis.executables?.some((identity) => !identity.trusted)) {
     decision = DECISION.ASK
