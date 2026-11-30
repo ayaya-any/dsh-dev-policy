@@ -24,13 +24,16 @@
 | Node | `>=24.9.0`（宿主运行时 24.21.0） |
 | 沙箱 | 默认 `workspace-write`，Windows ACL 后端 |
 | shell 执行器 | `@deepseek-ai/dsh-pwsh-sandbox`（受约束的 PowerShell） |
-| 测试 | 235 个用例（8 个文件：单元 + 集成）在 Node 24.22.3 全部通过，包含真实 Windows Junction。Host 和 Client 严格模式构建通过 |
+| 测试 | 247 个用例（9 个文件：单元 + 集成）在 Node 24.22.3 全部通过，包含真实 Windows Junction。Host 和 Client 严格模式构建通过 |
 | Desktop 实机 | 三个审批按钮、两个设置入口、DeepSeek V4.1 Flash 的批准与拒绝、Provider 故障回落均已验证。见[实机记录](docs/auto-approval-design.md#第四阶段实机验收记录) |
 
 本插件依据的宿主契约记录在 [`docs/research/`](docs/research)：工具链路、shell 执行与沙箱、系统
 提示与文件系统意图、Bundle 安装。源码里的宿主接口字段来自这些已核对的契约，而不是凭记忆编写。
 
 ## 安装
+
+> 从干净 checkout 安装前先在本目录执行 `npm run build`。`dist/` 不提交到仓库，DSH 也不会
+> 构建 bundle；链接式本地安装直接使用当前目录的 `dist/`。
 
 ```powershell
 # 从本目录安装（链接式本地安装；由 DSH 执行，不要自己运行 pnpm）
@@ -262,6 +265,7 @@ review:
   model: ''                     # 例如 deepseek-chat
   timeoutMs: 15000
   operations: []                # 目前只能写 git-write（普通 git commit -m）
+  onDeny: reject                # reject | ask-user；ask-user 允许用户用“允许一次”覆盖模型拒绝
 
 rules:
   - id: local-cargo-build
@@ -380,6 +384,9 @@ tools:
 { "description": "简短标签", "command": "一条静态 PowerShell 命令行", "timeoutMs": 120000 }
 ```
 
+`dev_exec` 只在会话选中「开发策略审查」时可用；未选中时它直接返回错误，而不是退化成
+一个绕过宿主审批的普通执行入口。
+
 启动任何进程之前，它依次：
 
 1. 校验参数（`command` 与 `description` 必须为非空字符串；`timeoutMs` 若给出必须为正数）；
@@ -451,11 +458,13 @@ ID、原因码与所依据的事实——但不会运行任何东西。`validate
 - **联网意图只做分类。** `requiresNetwork` 决定哪些操作需要确认，真正的网络隔离必须由宿主的
   防火墙或代理策略提供。
 - **AI 复核默认关闭，且仅覆盖普通 `git commit -m`。** Desktop 已验证真实模型的批准和拒绝，
-  以及 Provider 出错时人工接手。推理中的取消、插件热重载和其它模型仍需实机验证。一次性覆盖尚未实现。
+  以及 Provider 出错时人工接手。`review.onDeny: ask-user` 可让模型拒绝交回人工，用户允许一次
+  即完成覆盖；默认 `reject` 仍直接结束。推理中的取消、插件热重载和其它模型仍需实机验证。
 - **运行中的回合不会热加载配置。** 配置每次调用都会按 mtime 检查并重新读取，决策快照与配置
   修订号绑定，因此审批与执行之间的改动会中止调用，而不是沿用过期事实。
-- **不选中就不接管。** 插件安装后默认完全放行；只有在输入框下方的权限菜单里选中「开发策略审查」
-  时才会审查工具调用。读不到该选择时（服务缺失、抛错）也按「未选中」处理，不会误接管。
+- **不选中就不接管。** 插件安装后默认不审查工具调用；只有在输入框下方的权限菜单里选中
+  「开发策略审查」时才接管。读不到该选择时（服务缺失、抛错）也按「未选中」处理，不会误接管。
+  `dev_exec` 在未选中时同样拒绝执行，因此不会成为绕过宿主审批的入口。
 - **权限菜单条目是全进程的。** 该条目写在 `permission-presets` 行的 config 里，所有会话都能看到；
   会话之间只通过「各自选中了哪一项」区分。另一个第三方 Bundle 若也整块改写同一行 config，
   两边的条目会互相覆盖（后写入者生效）。
@@ -491,11 +500,11 @@ ID、原因码与所依据的事实——但不会运行任何东西。`validate
 
 ```powershell
 node node_modules/typescript/bin/tsc -p tsconfig.json
-node --experimental-test-isolation=none --test dist/tests/unit/config.test.js dist/tests/unit/paths.test.js dist/tests/unit/powershell.test.js dist/tests/unit/settings-api.test.js dist/tests/unit/client-approval.test.js dist/tests/unit/review.test.js dist/tests/integration/plugin.test.js dist/tests/integration/review.test.js
+node --experimental-test-isolation=none --test dist/tests/unit/config.test.js dist/tests/unit/audit.test.js dist/tests/unit/paths.test.js dist/tests/unit/powershell.test.js dist/tests/unit/settings-api.test.js dist/tests/unit/client-approval.test.js dist/tests/unit/review.test.js dist/tests/integration/plugin.test.js dist/tests/integration/review.test.js
 ```
 
 第一条命令把 Host 的 `src/**/*.ts` 与 `tests/**/*.ts` 编译到 `dist/`（入口是 `dist/src/index.js`，
-编译后的测试在 `dist/tests/`）；第二条命令在编译产物上运行 8 个测试文件。Windows 沙箱会阻止测试
+编译后的测试在 `dist/tests/`）；第二条命令在编译产物上运行 9 个测试文件。Windows 沙箱会阻止测试
 运行器为每个文件启动子进程（管道 stdio 上是 `spawn EPERM`），所以 `--experimental-test-isolation=none`
 让运行器在同一个进程内跑完全部文件。直接 `node dist/tests/unit/config.test.js` 运行单个文件同样
 可行。`npm run build` 编译 Host 与 Client；`npm test` 先编译两者，再运行全部测试。

@@ -97,7 +97,15 @@ test('[regression] Reviewer cannot approve an untrusted executable named git', (
 })
 
 test('资格判定：默认关闭，且关闭时行为与 0.4.0 一致', () => {
-  assert.deepEqual(readReviewConfig({}), { enabled: false, mode: 'ask-user', provider: '', model: '', timeoutMs: 15000, operations: [] })
+  assert.deepEqual(readReviewConfig({}), {
+    enabled: false,
+    mode: 'ask-user',
+    provider: '',
+    model: '',
+    timeoutMs: 15000,
+    operations: [],
+    onDeny: 'reject',
+  })
   assert.equal(isReviewConfigured(readReviewConfig({})), false)
   assert.equal(evaluateReviewEligibility(input({ config: reviewConfig({ enabled: false }) })).reason, 'review-disabled')
   assert.equal(evaluateReviewEligibility(input({ config: reviewConfig({ mode: 'ask-user' }) })).reason, 'review-mode-manual')
@@ -182,6 +190,8 @@ test('readReviewConfig 对畸形输入退回默认值并夹紧超时', () => {
   assert.equal(readReviewConfig({ review: { timeoutMs: 'bad' } }).timeoutMs, 15000)
   assert.deepEqual(readReviewConfig({ review: { operations: ['git-write', 'git-write', 3, ''] } }).operations, ['git-write'])
   assert.equal(readReviewConfig({ review: { mode: 'bogus' } }).mode, 'ask-user')
+  assert.equal(readReviewConfig({ review: { onDeny: 'bogus' } }).onDeny, 'reject')
+  assert.equal(readReviewConfig({ review: { onDeny: 'ask-user' } }).onDeny, 'ask-user')
   assert.equal(isReviewConfigured(readReviewConfig(reviewConfig())), true)
   assert.equal(isReviewConfigured(readReviewConfig(reviewConfig({ operations: [] }))), false, '没有可复核操作不算生效')
 })

@@ -20,6 +20,7 @@ import {
   matchPattern,
   normalisePath,
   physicalPath,
+  physicalPathSync,
   resolveTarget,
 } from '../../src/security/paths.js'
 
@@ -351,6 +352,11 @@ test('physicalPath resolves a real directory junction', async (t) => {
       assert.equal(throughLink.linkKind, 'none')
       assert.equal(normalisePath(throughLink.physical).toLowerCase(), normalisePath(marker).toLowerCase())
 
+      // 决策链是同步的，必须使用同一个物理解析结果。
+      const syncThroughLink = physicalPathSync(join(junction, 'marker.txt'))
+      assert.equal(syncThroughLink.error, null)
+      assert.equal(normalisePath(syncThroughLink.physical).toLowerCase(), normalisePath(marker).toLowerCase())
+
       const missingTail = await physicalPath(join(junction, 'missing', 'file.txt'))
       assert.equal(missingTail.exists, false)
       assert.equal(missingTail.linkKind, 'unknown')
@@ -362,6 +368,37 @@ test('physicalPath resolves a real directory junction', async (t) => {
       // 创建 junction 并不保证成功（权限、非 NTFS 临时目录），因此跳过 linkKind 断言，
       // 而不是伪造它。
       assert.ok(true, '无法创建 junction；跳过 linkKind 断言')
+    }
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('isProtectedPath follows a junction into a credential directory', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'dsh-paths-protected-link-'))
+  try {
+    const home = join(base, 'home')
+    const ssh = join(home, '.ssh')
+    const workspace = join(base, 'ws')
+    await mkdir(ssh, { recursive: true })
+    await mkdir(workspace)
+    const link = join(workspace, 'ssh-link')
+    let created = false
+    try {
+      await symlink(ssh, link, 'junction')
+      created = true
+    } catch {
+      // 受限环境无法创建 junction 时跳过，不伪造通过。
+    }
+    if (created) {
+      const verdict = isProtectedPath(join(link, 'id_rsa'), {
+        userProfile: home,
+        workspaceRoot: workspace,
+      })
+      assert.equal(verdict.protected, true)
+      assert.equal(verdict.category, 'credentials')
+    } else {
+      assert.ok(true, '无法创建 junction；跳过链接受保护路径断言')
     }
   } finally {
     await rm(base, { recursive: true, force: true })

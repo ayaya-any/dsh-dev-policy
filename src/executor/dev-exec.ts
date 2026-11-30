@@ -91,7 +91,7 @@ const OUTPUT_SCHEMA = Object.freeze({
 const DESCRIPTION = [
   '在会话工作区中运行一条开发命令（构建、测试、VCS 读取、格式化、包管理工具）。',
   '命令经由部署沙箱策略运行，并已配置项目的构建、缓存与临时目录，因此不能用它逃出工作区。',
-  '优先使用 `dev_exec` 而不是原始 shell：只有本策略能分类的命令才会被自动批准，并且每次决策都会记入审计。',
+  '只有会话在权限菜单里选中「开发策略审查」时可用；未选中时请改用宿主自带的 shell。',
 ].join(' ')
 
 /** 一次调用对应的工作区身份，由运行时的 `workspaceFor` 提供。 */
@@ -279,42 +279,45 @@ async function runDevExec(runtime: DevExecRuntime, args: DevExecArgs, exec: any)
   const analysisOptions = { workspaceRoot: identity.workspaceRoot, trustedToolRoots: config?.tools?.trustedRoots }
   const analysis: Analysis = analyseExecCommand(args.command, analysisOptions)
 
-  // 只有会话选中了本插件的权限选项时才做策略校验；未选中时 dev_exec 退化为一个
-  // 带工作区目录与沙箱约束的普通执行入口，行为与宿主自带工具一致。
-  const policyActive = runtime.isPolicyActive(exec)
+  // 只有会话选中了本插件的权限选项时才执行。未选中时宿主的默认审批链决定原始
+  // shell，但 `dev_exec` 是本插件新增的工具；若在这里继续执行，就等于给了一个
+  // 绕过宿主审批策略的入口。因此未选中时直接拒绝，而不是退化成“普通执行器”。
   let decision: PolicyResult | null = null
-  if (policyActive) {
-    // 把本次执行绑定到派发之前做出的决策。
-    const snapshot = runtime.snapshot.get(exec)
-    if (!snapshot) {
-      throw fail('dev_exec 拒绝执行：缺少执行前的决策；请通过 agent 循环调用该工具。', 'DEV_EXEC_STALE_SNAPSHOT')
-    }
-    if (snapshot.command !== args.command || snapshot.configRevision !== config.revision) {
-      throw fail('dev_exec 已拒绝：批准之后调用或策略配置发生了变化。', 'DEV_EXEC_STALE_SNAPSHOT')
-    }
-    if (snapshot.workspaceRoot !== identity.workspaceRoot) {
-      throw fail('dev_exec 已拒绝：批准之后会话工作区发生了变化。', 'DEV_EXEC_STALE_SNAPSHOT')
-    }
-    if (JSON.stringify(snapshot.analysis?.executables ?? []) !== JSON.stringify(analysis.executables ?? [])) {
-      throw fail('dev_exec 已拒绝：审批之后程序身份发生了变化。', 'DEV_EXEC_STALE_EXECUTABLE')
-    }
+  const policyActive = runtime.isPolicyActive(exec)
+  if (!policyActive) {
+    throw fail('dev_exec 只在会话选中「开发策略审查」时可用；请先在权限菜单选择该项。', 'DEV_EXEC_POLICY_REQUIRED')
+  }
 
-    decision = runtime.decide(exec, analysis)
-    if (decision.decision === DECISION.DENY) {
-      runtime.audit.record({
-        ...auditIdentity(identity, profile),
-        tool: DEV_EXEC_TOOL_NAME,
-        executable: analysis.executable,
-        subcommand: analysis.subcommand,
-        policyDecision: decision.decision,
-        reason: decision.reason,
-        ruleIds: decision.ruleIds,
-        outcome: 'blocked-before-exec',
-        message: decision.message,
-        durationMs: Date.now() - started,
-      })
-      throw fail(`dev_exec 已拒绝：${decision.message}`, 'DEV_EXEC_REFUSED')
-    }
+  // 把本次执行绑定到派发之前做出的决策。
+  const snapshot = runtime.snapshot.get(exec)
+  if (!snapshot) {
+    throw fail('dev_exec 拒绝执行：缺少执行前的决策；请通过 agent 循环调用该工具。', 'DEV_EXEC_STALE_SNAPSHOT')
+  }
+  if (snapshot.command !== args.command || snapshot.configRevision !== config.revision) {
+    throw fail('dev_exec 已拒绝：批准之后调用或策略配置发生了变化。', 'DEV_EXEC_STALE_SNAPSHOT')
+  }
+  if (snapshot.workspaceRoot !== identity.workspaceRoot) {
+    throw fail('dev_exec 已拒绝：批准之后会话工作区发生了变化。', 'DEV_EXEC_STALE_SNAPSHOT')
+  }
+  if (JSON.stringify(snapshot.analysis?.executables ?? []) !== JSON.stringify(analysis.executables ?? [])) {
+    throw fail('dev_exec 已拒绝：审批之后程序身份发生了变化。', 'DEV_EXEC_STALE_EXECUTABLE')
+  }
+
+  decision = runtime.decide(exec, analysis)
+  if (decision.decision === DECISION.DENY) {
+    runtime.audit.record({
+      ...auditIdentity(identity, profile),
+      tool: DEV_EXEC_TOOL_NAME,
+      executable: analysis.executable,
+      subcommand: analysis.subcommand,
+      policyDecision: decision.decision,
+      reason: decision.reason,
+      ruleIds: decision.ruleIds,
+      outcome: 'blocked-before-exec',
+      message: decision.message,
+      durationMs: Date.now() - started,
+    })
+    throw fail(`dev_exec 已拒绝：${decision.message}`, 'DEV_EXEC_REFUSED')
   }
 
   // ---- 沙箱策略 -------------------------------------------------------
@@ -354,7 +357,7 @@ async function runDevExec(runtime: DevExecRuntime, args: DevExecArgs, exec: any)
   env.DSH_DEV_POLICY_CACHE_DIR = dirs.cache
 
   const request: ExecutionRequest = {
-    command: policyActive ? bindExecutable(args.command, analysis) : args.command,
+    command: bindExecutable(args.command, analysis),
     workdir: identity.workspaceRoot,
     timeoutMs,
     env,
@@ -382,7 +385,7 @@ async function runDevExec(runtime: DevExecRuntime, args: DevExecArgs, exec: any)
 
   let result: any
   // 准备目录/执行规格可能等待异步 IO，启动前最后核对一次程序身份。
-  if (policyActive && JSON.stringify(analyseExecCommand(args.command, analysisOptions).executables ?? [])
+  if (JSON.stringify(analyseExecCommand(args.command, analysisOptions).executables ?? [])
       !== JSON.stringify(analysis.executables ?? [])) {
     throw fail('dev_exec 已拒绝：启动前程序身份发生了变化。', 'DEV_EXEC_STALE_EXECUTABLE')
   }

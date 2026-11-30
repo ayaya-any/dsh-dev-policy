@@ -299,6 +299,22 @@ export function createReviewAnswerer(deps: ReviewAnswererDeps): ReviewAnswerer {
       return next()
     }
 
+    // 模型拒绝但部署允许“一次性覆盖”：先在原生审批里询问用户；无论用户允许
+    // 一次、拒绝还是取消，都把最终审批结论写进同一条复核审计。
+    if (parsed.value.decision === 'deny' && view.onDeny === 'ask-user') {
+      const approval = await next()
+      settleWith(record, {
+        outcome: 'denied',
+        decision: 'deny',
+        reasonCode: parsed.value.reasonCode,
+        reason: parsed.value.reason,
+        model,
+        promptVersion: REVIEW_PROMPT_VERSION,
+        durationMs,
+      }, approval)
+      return approval
+    }
+
     const settlement = settleWith(record, {
       outcome: parsed.value.decision === 'approve' ? 'approved' : parsed.value.decision === 'deny' ? 'denied' : 'human',
       decision: parsed.value.decision,

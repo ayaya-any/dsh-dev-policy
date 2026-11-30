@@ -739,6 +739,20 @@ function restrictReview(
         warnings.push({ path, message: '项目层收窄了可复核操作清单' })
         break
       }
+      case 'onDeny': {
+        if (next !== 'reject' && next !== 'ask-user') {
+          violations.push({ path, message: `必须是 reject 或 ask-user（实际为 ${describe(next)}）` })
+          break
+        }
+        if (next === current) break
+        if (next === 'ask-user') {
+          violations.push({ path, message: '项目层不得把 onDeny 放宽为 ask-user；这会让模型拒绝重新变成人工可批准' })
+          break
+        }
+        targetFactory().onDeny = 'reject'
+        warnings.push({ path, message: '项目层把 onDeny 收紧为 reject' })
+        break
+      }
       default: {
         // provider / model 属于部署决定，项目层不得改动。
         if (deepEqual(next, current)) break

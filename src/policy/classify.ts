@@ -20,7 +20,7 @@ import {
   type ToolKind,
 } from '../core/contracts.js'
 import { analyseShellCommand } from '../parser/powershell.js'
-import { resolveTarget } from '../security/paths.js'
+import { isWithin, physicalPathSync, resolveTarget } from '../security/paths.js'
 import { resolveExecutableIdentity } from '../security/executables.js'
 
 /** 会执行编译器或构建系统的程序；包装器适配器用它来决定内部的分类。 */
@@ -228,6 +228,24 @@ export function analyseExecCommand(command: string, options: AnalyseOptions): An
     resolveExecutableIdentity(statement.program ?? '', options.trustedToolRoots, options.workspaceRoot)) }
 }
 
+/**
+ * 从没有专用适配器的命令参数里保守地收集绝对路径。
+ *
+ * 只认完全限定的盘符/UNC 路径，不猜测相对路径或选项值；上限 16 个，避免异常长命令
+ * 放大路径检查。这些目标只用于硬边界（凭据、系统、越界写入）判断，不会让命令自动
+ * 变成可放行的具体操作。
+ */
+function absolutePathArguments(args: string[]): string[] {
+  const targets: string[] = []
+  for (const arg of args) {
+    if (typeof arg !== 'string' || arg === '' || isOption(arg)) continue
+    if (!/^[A-Za-z]:[\\/]/.test(arg) && !arg.startsWith('\\\\')) continue
+    targets.push(arg)
+    if (targets.length >= 16) break
+  }
+  return targets
+}
+
 /** 只用来询问工具自身信息的参数。 */
 const INFO_FLAGS = new Set(['--version', '-v', '-version', '--help', '-h', '-help', '/?', '-?'])
 
@@ -262,7 +280,10 @@ function analyseStatement(statement: Statement, parsed: ParsedShell, options: Sc
     : {
         subcommand: firstBareWord(args),
         operations: [OPERATION.UNKNOWN],
-        targets: [],
+        // 没有专用适配器的程序（Get-Content、type、copy、robocopy 等）不认识参数语义，
+        // 但绝对路径参数仍然可以被当作读取/写入目标做凭据与越界检查。这不会把命令
+        // 自动归类成可放行操作，只会让“字面量凭据路径”进入硬边界。
+        targets: absolutePathArguments(args),
         requiresNetwork: false,
         warnings: [],
       }
@@ -962,6 +983,9 @@ function resolveTargets(rawTargets: string[], options: ScopedOptions): { targets
   const targets: string[] = []
   const rejected: string[] = []
   let within = true
+  // 工作区自身可能就是一个 junction；包含关系必须按物理路径比较，否则工作区里
+  // 指向外部的 junction 会把“越界写入”伪装成“工作区内写入”。
+  const physicalRoot = options.workspaceRoot === '' ? '' : physicalPathSync(options.workspaceRoot).physical
   for (const raw of rawTargets) {
     if (typeof raw !== 'string' || raw.trim() === '') continue
     if (isOption(raw)) continue
@@ -972,7 +996,13 @@ function resolveTargets(rawTargets: string[], options: ScopedOptions): { targets
     if (resolved.reason !== null && resolved.reason !== undefined && resolved.reason !== 'outside-workspace') {
       rejected.push(raw)
     }
-    if (resolved.absolute) targets.push(resolved.absolute)
+    if (resolved.absolute) {
+      targets.push(resolved.absolute)
+      if (physicalRoot !== '') {
+        const physical = physicalPathSync(resolved.absolute).physical
+        if (physical !== '' && !isWithin(physicalRoot, physical)) within = false
+      }
+    }
     if (!resolved.withinWorkspace) within = false
   }
   return { targets: dedupe(targets), rejected: dedupe(rejected), within }

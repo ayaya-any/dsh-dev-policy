@@ -5,7 +5,7 @@
  * 转换成引擎推理所需事实的地方，并且刻意采用防御式写法：
  *
  *   - 任何函数都不会因恶意输入而抛异常；无法使用的输入会给出 `reason`
- *     （只有 `physicalPath` 会触碰磁盘，且它永不拒绝）
+ *     （只有 `physicalPath` 与 `physicalPathSync` 会触碰磁盘，且它们永不拒绝）
  *   - 路径按组件逐段、忽略大小写比较，因此 `C:\a\b` 位于 `C:\a` 之内，
  *     `C:\ab` 不在其中，而 `C:\a` 位于自身之内
  *   - 作为输入时 `/` 与 `\` 可以互换，但所有返回的路径一律使用 `\`
@@ -33,6 +33,7 @@
  * @module security/paths
  */
 
+import { lstatSync, realpathSync } from 'node:fs'
 import { lstat, realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { win32 as windowsPath } from 'node:path'
@@ -842,14 +843,32 @@ function protectionCandidates(target: string, context: ProtectionContext): strin
   const normalised = normalisePath(target)
   if (normalised === '') return candidates
   candidates.push(normalised)
+  addPhysicalCandidate(candidates, normalised)
   if (isAbsolutePath(normalised)) return candidates
 
   // 如果知道工作区，相对目标还同时有一种绝对路径解读。
   if (context.workspaceRoot !== '' && isAbsolutePath(context.workspaceRoot)) {
     const absolute = normalisePath(joinSegments(context.workspaceRoot, normalised))
-    if (absolute.toLowerCase() !== normalised.toLowerCase()) candidates.push(absolute)
+    if (absolute.toLowerCase() !== normalised.toLowerCase()) {
+      candidates.push(absolute)
+      addPhysicalCandidate(candidates, absolute)
+    }
   }
   return candidates
+}
+
+/** 为一个绝对候选追加解析链接后的物理候选；失败时静默跳过。 */
+function addPhysicalCandidate(candidates: string[], candidate: string): void {
+  try {
+    if (!isAbsolutePath(candidate)) return
+    const physical = physicalPathSync(candidate).physical
+    if (physical === '') return
+    const key = physical.toLowerCase()
+    if (candidates.some((entry) => entry.toLowerCase() === key)) return
+    candidates.push(physical)
+  } catch {
+    // 物理路径只是额外的拒绝依据；解析失败时继续用词法候选。
+  }
 }
 
 /**
@@ -1031,5 +1050,73 @@ export async function physicalPath(target: unknown): Promise<PhysicalPathResult>
     return { physical, exists: stats !== null, linkKind, error: null }
   } catch (error) {
     return { physical: original, exists: stats !== null, linkKind, error: errorCode(error) }
+  }
+}
+
+/**
+ * `physicalPath` 的同步版本。
+ *
+ * 决策链（规则引擎、路径安全检查）是同步的，无法等待 `realpath`；这里用
+ * `realpathSync.native` 解析最长已存在前缀，从而把 junction / 符号链接纳入包含关系
+ * 与受保护路径判断。它同样永不抛异常，未知输入只是得到错误码。
+ */
+export function physicalPathSync(target: unknown): PhysicalPathResult {
+  const original = asString(target)
+  const normalised = normalisePath(target)
+  if (normalised === '') {
+    return { physical: '', exists: false, linkKind: 'unknown', error: 'empty-path' }
+  }
+
+  let stats: Stats | null = null
+  try {
+    stats = lstatSync(normalised)
+  } catch (error) {
+    if (!isMissingError(error)) {
+      return { physical: original, exists: false, linkKind: 'unknown', error: errorCode(error) }
+    }
+    stats = null
+  }
+
+  const linkKind: LinkKind = stats === null ? 'unknown' : classifyLinkKindSync(normalised, stats)
+  try {
+    return { physical: resolveExistingPrefixSync(normalised), exists: stats !== null, linkKind, error: null }
+  } catch (error) {
+    return { physical: original, exists: stats !== null, linkKind, error: errorCode(error) }
+  }
+}
+
+/** `resolveExistingPrefix` 的同步版本。 */
+function resolveExistingPrefixSync(absolutePath: string): string {
+  let probe = absolutePath
+  const tail: string[] = []
+  for (;;) {
+    try {
+      const resolved = realpathSync.native(probe)
+      return tail.length === 0 ? resolved : normalisePath(joinSegments(resolved, ...tail))
+    } catch (error) {
+      if (!isMissingError(error)) throw error
+      const parent = windowsPath.dirname(probe)
+      if (parent === probe) throw error
+      tail.unshift(windowsPath.basename(probe))
+      probe = parent
+    }
+  }
+}
+
+/** `classifyLinkKind` 的同步版本。 */
+function classifyLinkKindSync(absolutePath: string, stats: Stats): LinkKind {
+  if (stats.isSymbolicLink()) return 'symlink'
+  if (process.platform !== 'win32') return 'none'
+  if (!stats.isDirectory()) return 'none'
+
+  const parent = windowsPath.dirname(absolutePath)
+  if (parent === absolutePath) return 'none'
+  try {
+    const resolved = realpathSync.native(absolutePath)
+    const parentResolved = realpathSync.native(parent)
+    const throughParent = normalisePath(joinSegments(parentResolved, windowsPath.basename(absolutePath)))
+    return normalisePath(resolved).toLowerCase() === throughParent.toLowerCase() ? 'none' : 'junction'
+  } catch {
+    return 'unknown'
   }
 }

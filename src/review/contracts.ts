@@ -79,6 +79,17 @@ export function isReviewMode(value: unknown): value is ReviewMode {
 export const REVIEW_MODES: readonly ReviewMode[] = Object.freeze(['ask-user', 'approve-for-me'])
 
 /**
+ * 模型拒绝后的处置方式：
+ *   - `reject`（默认）：直接结束该次调用；
+ *   - `ask-user`：把请求交回原生人工审批，用户可以用“允许一次”覆盖模型拒绝；
+ *     该覆盖只对当前请求生效。
+ */
+export const REVIEW_ON_DENY_MODES = Object.freeze(['reject', 'ask-user'] as const)
+
+/** `review.onDeny` 的取值。 */
+export type ReviewOnDeny = (typeof REVIEW_ON_DENY_MODES)[number]
+
+/**
  * 首批可复核动作：程序名 + 子命令的固定白名单。
  *
  * 配置里的 `review.operations` 只能在这个集合之内**进一步收窄**；代码不会因为配置写了

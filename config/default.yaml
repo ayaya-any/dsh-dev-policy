@@ -72,6 +72,9 @@ review:
   timeoutMs: 15000
   # 允许委托复核的操作清单；留空表示即使启用也没有可复核动作。
   operations: []
+  # 模型拒绝后的处置：reject 直接结束；ask-user 交回人工，用户可用“允许一次”
+  # 覆盖模型拒绝（仅当前请求）。
+  onDeny: reject
 
 audit:
   enabled: true

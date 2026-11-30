@@ -360,6 +360,15 @@ test('[regression] path aliases that cannot be parsed safely are hard-denied for
   }
 })
 
+test('[regression] literal credential paths in unknown shell commands are denied', () => {
+  const credential = join(USER_PROFILE, '.ssh', 'id_rsa')
+  for (const command of [`Get-Content "${credential}"`, `type "${credential}"`]) {
+    const result = decideCommand(command)
+    assert.equal(result.decision, 'deny', command)
+    assert.equal(result.reason, 'deny-credentials', command)
+  }
+})
+
 test('[regression] write forms in known tools cannot be auto-allowed', () => {
   for (const command of [
     'git config --unset core.hooksPath',
@@ -755,6 +764,46 @@ test('read-only sessions refuse writes', () => {
   assert.equal(result.reason, 'deny-unsupported-sandbox-mode')
 })
 
+test('[regression] a junction inside the workspace cannot launder an outside write', () => {
+  const base = mkdtempSync(join(tmpdir(), 'dsh-junction-write-'))
+  let link = ''
+  try {
+    const outside = join(base, 'outside')
+    const workspace = join(base, 'ws')
+    mkdirSync(outside)
+    mkdirSync(workspace)
+    link = join(workspace, 'link')
+    let created = false
+    try {
+      symlinkSync(outside, link, 'junction')
+      created = true
+    } catch {
+      // 受限环境无法创建 junction 时跳过。
+    }
+    if (!created) {
+      assert.ok(true, '无法创建 junction；跳过越界写入断言')
+      return
+    }
+    const analysis = analyseFsCall('write', { path: join(link, 'out.txt') }, { workspaceRoot: workspace })
+    assert.equal(analysis.pathsWithinWorkspace, false, 'junction 目标必须按物理路径判定为工作区外')
+    const result = evaluate({
+      call: callContext({ tool: 'write', workspaceRoot: workspace }),
+      analysis,
+      config: loaded.config,
+    })
+    assert.equal(result.decision, 'deny')
+    assert.equal(result.reason, 'deny-path-outside-workspace')
+  } finally {
+    // junction 必须先移除，否则 sync 递归删除会把链接当成有内容的目录而报 ENOTEMPTY。
+    try {
+      rmSync(link, { recursive: true, force: true })
+    } catch {
+      // 链接可能尚未创建或已被删除。
+    }
+    rmSync(base, { recursive: true, force: true })
+  }
+})
+
 test('file tools: workspace writes are allowed, escapes are refused', () => {
   const inside = decideFileCall('write', { file_path: join(WORKSPACE, 'notes.txt'), content: 'x' })
   assert.equal(inside.decision, 'allow')
@@ -1148,14 +1197,14 @@ test('management tools report state without running anything', async () => {
   assert.equal(host.calls.length, 0, '诊断类工具从不执行命令')
 })
 
-test('未选中本插件的权限选项时，闸门完全放行，dev_exec 也不需要决策快照', async () => {
+test('未选中本插件的权限选项时，闸门不接管，但 dev_exec 拒绝执行', async () => {
   const host = createFakeHost({ preset: 'workspace-write' })
   plugin.apply(host.ctx, {})
   const gate = host.listeners.get('tools/pre-execute')
   const guard = host.guards[0]
   const tool = host.registered.find((definition) => definition.name === 'dev_exec')
 
-  // 即使命令会被策略拒绝，未选中时也不得接管：原样沿用宿主给出的 allow。
+  // 未选中时闸门不接管：原样沿用宿主给出的 allow，守卫也不拒绝。
   const exec = {
     name: 'dev_exec',
     callId: 'off-1',
@@ -1166,20 +1215,17 @@ test('未选中本插件的权限选项时，闸门完全放行，dev_exec 也�
   assert.deepEqual(await gate(exec, async () => ({ kind: 'allow' })), { kind: 'allow' })
   assert.equal(guard(exec), undefined, '守卫在未选中时不得拒绝')
 
-  // 没有决策快照也能执行；结果里把审查标记为关闭。
-  const value = await tool.execute(exec.arguments, exec)
-  assert.equal(value.policyDecision, 'off')
-  const rendered = tool.output.render(exec.arguments, value)
-  assert.match(rendered[rendered.length - 1].text, /审查 关闭/)
+  // 但 dev_exec 是本插件新增的工具，未选中时必须 fail-closed，不能成为绕过宿主审批的入口。
+  await assert.rejects(() => tool.execute(exec.arguments, exec), /开发策略审查/)
+  assert.equal(host.calls.length, 0, '未选中时不得启动任何进程')
 })
 
-test('未选中时 dev_exec 仍然拒绝不在允许列表里的沙箱模式', async () => {
+test('未选中时 dev_exec 直接拒绝执行，不再检查沙箱模式', async () => {
   const host = createFakeHost({ preset: 'workspace-write', mode: 'danger-full-access' })
   plugin.apply(host.ctx, {})
   const tool = host.registered.find((definition) => definition.name === 'dev_exec')
   const exec = { name: 'dev_exec', callId: 'off-2', arguments: { description: 'd', command: 'cargo build' }, agent: agentStub() }
-  // danger-full-access 永远不接受，与是否选中审查无关。
-  await assert.rejects(() => tool.execute(exec.arguments, exec), /沙箱模式/)
+  await assert.rejects(() => tool.execute(exec.arguments, exec), /开发策略审查/)
   assert.equal(host.calls.length, 0, '未启动任何进程')
 })
 

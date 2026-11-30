@@ -17,11 +17,13 @@ import {
   REVIEWABLE_ACTIONS,
   REVIEW_MAX_TARGETS,
   REVIEW_MODES,
+  REVIEW_ON_DENY_MODES,
   REVIEW_TIMEOUT_MAX_MS,
   REVIEW_TIMEOUT_MIN_MS,
   REVIEW_DEFAULT_TIMEOUT_MS,
   type EligibilityVerdict,
   type ReviewMode,
+  type ReviewOnDeny,
 } from './contracts.js'
 
 /** 判定所需的分析事实子集；与 `core/contracts.ts` 的 `Analysis` 兼容。 */
@@ -103,6 +105,8 @@ export interface ReviewConfigView {
   timeoutMs: number
   /** 允许委托复核的操作清单（已按可复核超集收窄）。 */
   operations: string[]
+  /** 模型拒绝后的处置方式。 */
+  onDeny: ReviewOnDeny
 }
 
 /** `review` 小节的默认值。 */
@@ -113,6 +117,7 @@ export const REVIEW_CONFIG_DEFAULTS = Object.freeze({
   model: '',
   timeoutMs: REVIEW_DEFAULT_TIMEOUT_MS,
   operations: [] as string[],
+  onDeny: 'reject' as ReviewOnDeny,
 })
 
 /**
@@ -136,6 +141,9 @@ export function readReviewConfig(config: unknown): ReviewConfigView {
       if (!operations.includes(entry)) operations.push(entry)
     }
   }
+  const onDeny: ReviewOnDeny = (REVIEW_ON_DENY_MODES as readonly string[]).includes(source.onDeny)
+    ? source.onDeny as ReviewOnDeny
+    : REVIEW_CONFIG_DEFAULTS.onDeny
   return {
     enabled: source.enabled === true,
     mode,
@@ -143,6 +151,7 @@ export function readReviewConfig(config: unknown): ReviewConfigView {
     model: typeof source.model === 'string' ? source.model.trim() : '',
     timeoutMs: timeout,
     operations,
+    onDeny,
   }
 }
 

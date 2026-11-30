@@ -134,7 +134,7 @@ function renderStatus(status: Record<string, any>): string {  const lines: strin
 
   lines.push(`沙箱：${status.sandboxMode}${status.sandboxEnforcement ? `（强制模式：${status.sandboxEnforcement}）` : ''}`)
   if (status.executorAvailable === false) lines.push('执行：dev_exec 不可用，未组合任何受限的 shell 执行器')
-  else lines.push('执行：dev_exec 可用')
+  else lines.push('执行：dev_exec 可用（仅在选中「开发策略审查」的会话中执行）')
   if (status.settingsRoute) {
     lines.push(status.settingsRoute.registered === true
       ? `设置接口：已注册 ${status.settingsRoute.path}`

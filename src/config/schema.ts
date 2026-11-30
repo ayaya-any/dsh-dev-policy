@@ -25,7 +25,7 @@ import {
   isOperation,
   isSandboxMode,
 } from '../core/contracts.js'
-import { REVIEWABLE_OPERATIONS, REVIEW_MODES, REVIEW_TIMEOUT_MAX_MS, REVIEW_TIMEOUT_MIN_MS } from '../review/contracts.js'
+import { REVIEWABLE_OPERATIONS, REVIEW_MODES, REVIEW_ON_DENY_MODES, REVIEW_TIMEOUT_MAX_MS, REVIEW_TIMEOUT_MIN_MS } from '../review/contracts.js'
 
 /** 一条配置诊断。 */
 export interface ConfigDiagnostic {
@@ -133,6 +133,7 @@ export const REVIEW_KEYS: readonly string[] = Object.freeze([
   'model',
   'timeoutMs',
   'operations',
+  'onDeny',
 ])
 export const AUDIT_KEYS: readonly string[] = Object.freeze([
   'enabled',
@@ -525,6 +526,7 @@ function validateReview(top: Record<string, unknown>, context: ValidationContext
   if (hasOwn(value, 'model')) checkString(value.model, 'review.model', context, { nonEmpty: false })
   if (hasOwn(value, 'timeoutMs')) checkPositiveInteger(value.timeoutMs, 'review.timeoutMs', context)
   if (hasOwn(value, 'operations')) validateReviewOperations(value.operations, context)
+  if (hasOwn(value, 'onDeny')) checkEnum(value.onDeny, REVIEW_ON_DENY_MODES, 'review.onDeny', context)
   if (typeof value.timeoutMs === 'number' && Number.isInteger(value.timeoutMs)) {
     if (value.timeoutMs < REVIEW_TIMEOUT_MIN_MS || value.timeoutMs > REVIEW_TIMEOUT_MAX_MS) {
       warn(context, 'review.timeoutMs', `超出 ${REVIEW_TIMEOUT_MIN_MS}–${REVIEW_TIMEOUT_MAX_MS} 毫秒的范围，运行时会夹紧到该区间`)

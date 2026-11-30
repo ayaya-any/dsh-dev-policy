@@ -34,12 +34,18 @@ function fakeCtx(options: {
   preset?: string
   llm?: any
   webServerRegister?: (route: any) => () => void
+  workingDirectoryRoot?: string
 } = {}) {
-  const agents = options.preset === undefined ? [] : [{ session: { id: 's1' } }]
+  const agents = options.preset === undefined && options.workingDirectoryRoot === undefined
+    ? []
+    : [{ session: { id: 's1' } }]
   const services: Record<string, any> = {}
   if (options.hasEditor !== false) services.configEditor = { edit: async () => {} }
   services.agents = { list: () => agents }
   if (options.preset !== undefined) services.permissionPresets = { current: () => options.preset }
+  if (options.workingDirectoryRoot !== undefined) {
+    services.workingDirectory = { get: () => options.workingDirectoryRoot }
+  }
   if (options.llm !== undefined) services.llm = options.llm
   services.webServer = { register: options.webServerRegister ?? (() => () => {}) }
   return {
@@ -309,6 +315,22 @@ test('状态视图：包含契约要求的全部键', () => {
   assert.equal(state.profileTimeoutMs, 120000)
   assert.equal(state.maxTimeoutMs, 600000)
   assert.equal(state.preferOfflineDependencies, false)
+})
+
+test('状态视图：目录解析优先使用活跃会话工作区而不是进程 cwd', () => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-settings-workspace-'))
+  try {
+    const state = buildSettingsState({
+      ctx: fakeCtx({ workingDirectoryRoot: root }),
+      runtime: fakeRuntime(),
+      version: '0.5.0',
+      logger,
+    })
+    assert.equal(state.directories.build, join(root, '.dsh-work', 'build'))
+    assert.equal(state.directories.venv, join(root, '.dsh-work', 'venv'))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })
 
 test('状态视图：数值与偏好字段读取生效配置', () => {

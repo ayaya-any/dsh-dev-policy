@@ -657,6 +657,7 @@ test('a project layer cannot widen AI review eligibility', () => {
       model: 'deepseek-chat',
       timeoutMs: 15000,
       operations: ['git-write'],
+      onDeny: 'ask-user',
     }
   })
 
@@ -686,13 +687,21 @@ test('a project layer cannot widen AI review eligibility', () => {
 
   // 收窄是允许的：关闭复核、改回人工、缩短超时、移除操作。
   const tighten = projectResult(trusted, {
-    review: { enabled: false, mode: 'ask-user', timeoutMs: 5000, operations: [] },
+    review: { enabled: false, mode: 'ask-user', timeoutMs: 5000, operations: [], onDeny: 'reject' },
   })
   assert.deepEqual(tighten.violations, [])
   assert.equal(tighten.value.review.enabled, false)
   assert.equal(tighten.value.review.mode, 'ask-user')
   assert.equal(tighten.value.review.timeoutMs, 5000)
   assert.deepEqual(tighten.value.review.operations, [])
+  assert.equal(tighten.value.review.onDeny, 'reject')
+
+  // 项目层不得把“模型拒绝即结束”放宽成“交回人工覆盖”。
+  const denyPolicy = variant(trustedFor('windows-dev'), (copy) => {
+    copy.review = { ...copy.review, onDeny: 'reject' }
+  })
+  const widenDeny = projectResult(denyPolicy, { review: { onDeny: 'ask-user' } })
+  assert.ok(findViolation(widenDeny, 'review.onDeny', /不得把 onDeny 放宽/))
   assert.equal(tighten.effective.review.provider, 'deepseek', '未被项目层触碰的字段保持受信任值')
 })
 

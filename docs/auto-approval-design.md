@@ -15,10 +15,10 @@
 | 人工审批与设置 | 已实现自定义可展开审批卡片、原生单次应答、Host 上下文接口和设置页。卡片新增「取消当前回合」，经原生 `SessionFace.cancel()` 停止回合；审批详情接口要求 `callId` + `sessionId` 归属一致。设置页可改预设、shell 工具、受信任/受保护路径、工作区目录、AI 复核（启用/模式/Provider/模型/超时/可复核操作）、`dev_exec` 默认超时、依赖离线偏好与审计保留/轮转；每个设置项带 `?` 说明 tooltip，底部高级设置只显示全局配置文件路径。开关使用 DSH 风格的圆头胶囊。 | [客户端](../src/client/index.ts) · [Host 路由](../src/api/settings-routes.ts) · [客户端测试](../tests/unit/client-approval.test.ts) |
 | 诊断、审计和提示 | 已有三个只读工具、JSONL 审计、模型静态约定与运行时状态。宿主审批结论、插件策略结论与复核结论现在带各自的标识分别记录。 | [诊断工具](../src/tools/management.ts) · [审计](../src/audit/log.ts) · [提示词](../src/prompt/sections.ts) |
 | AI Reviewer（阶段 2） | 已实现：确定性资格判定、按 `callId` 的一次性调用快照、固定版本提示词、`ctx.llm.stream` 单次推理、严格输出校验、失败/超时/取消回落、审批上下文脱敏投影，以及复核通过后的 Guard 重新校验。默认关闭；关闭时审批行为与 0.4.0 一致（审计记录多出几个恒为 `null` 的复核字段）。 | [资格判定](../src/review/eligibility.ts) · [提示词](../src/review/prompt.ts) · [输出校验](../src/review/protocol.ts) · [Provider 适配](../src/review/adapter.ts) · [Answerer](../src/review/answerer.ts) · [注册表](../src/review/registry.ts) |
-| 拒绝计数与覆盖（阶段 3） | 已实现每会话/每回合的连续拒绝计数、最近 50 次拒绝窗口、语义等价操作的拒绝复用与预算耗尽后回落人工。**用户发起的一次性覆盖尚未实现**：它依赖真实 Desktop 中的拒绝关联稳定后再开发。 | [注册表](../src/review/registry.ts) · [Answerer](../src/review/answerer.ts) |
+| 拒绝计数与覆盖（阶段 3） | 已实现每会话/每回合的连续拒绝计数、最近 50 次拒绝窗口、语义等价操作的拒绝复用与预算耗尽后回落人工。模型拒绝后可通过 `review.onDeny: ask-user` 交回原生人工审批，用户允许一次即覆盖；默认 `reject` 仍直接结束。带精确重试令牌的更强一次性覆盖仍待 Desktop 验收。 | [注册表](../src/review/registry.ts) · [Answerer](../src/review/answerer.ts) |
 | 联动展示（阶段 4，部分） | 卡片现在展示脱敏的复核状态、原因码、模型与耗时，并在摘要里说明「为什么转人工」；没有复核结论时仍如实写「暂无 AI 复核结论」。单模型实机评测已完成，其它模型和打包矩阵待验收。 | [卡片复核分区](../src/client/index.ts) · [客户端测试](../tests/unit/client-approval.test.ts) |
 
-基线核对使用 Node `24.22.3` 执行 `npm test`。Host 与 Client 的 TypeScript 构建通过，8 个测试文件共 **235 项通过**。第一阶段的实机记录见第 6 节，第二阶段的自动化验收记录见第 6 节末。 [测试命令](../package.json) · [集成测试](../tests/integration/plugin.test.ts) · [复核集成测试](../tests/integration/review.test.ts)
+基线核对使用 Node `24.22.3` 执行 `npm test`。Host 与 Client 的 TypeScript 构建通过，9 个测试文件共 **247 项通过**。第一阶段的实机记录见第 6 节，第二阶段的自动化验收记录见第 6 节末。 [测试命令](../package.json) · [集成测试](../tests/integration/plugin.test.ts) · [复核集成测试](../tests/integration/review.test.ts)
 
 ## 2. 当前审批与执行链
 
@@ -28,7 +28,7 @@
 
 DSH 工具管线消费 `ask`，调用原生 Approval Service，再按 Answerer waterfall 取得结果。`allowed-once` 才进入最终 Guard 与分发阶段，`rejected`、`cancelled` 和 `unavailable` 分别结束该次执行。宿主审批策略为 `never` 时，请求在进入 Answerer 前直接被拒绝。0.5.0 的 Reviewer 挂在同一 waterfall 上（`prepend: true`），沿用宿主的单次结算和审计事件。 [DSH 审批接缝](research/tools-pipeline.md#12-semantics-of-ask--the-host-approval-service-prompts) · [宿主权限预设与接入点](research/permission-presets.md)
 
-受管会话里的 `dev_exec` 以执行对象为键保存预执行快照。执行前重新分析命令并核对快照，随后校验沙箱模式、工作区根、执行规格与超时，再由 `ctx.shell.execute()` 启动。即使会话未选中 `dev-policy`，`dev_exec` 仍检查工作区与沙箱。宿主执行结果中的沙箱事实缺失或模式不一致时，插件记录完整性故障，停用后续的 `dev_exec`。Windows ACL 后端的 `partial` 表示实际约束范围有限。`requiresNetwork` 是分类事实，网络限制由宿主环境负责。 [受控执行实现](../src/executor/dev-exec.ts) · [DSH 执行与沙箱契约](research/exec-contracts.md)
+受管会话里的 `dev_exec` 以执行对象为键保存预执行快照。执行前重新分析命令并核对快照，随后校验沙箱模式、工作区根、执行规格与超时，再由 `ctx.shell.execute()` 启动。未选中 `dev-policy` 时 `dev_exec` 直接拒绝执行，避免成为绕过宿主审批的入口；它只在本插件接管的会话里可用。宿主执行结果中的沙箱事实缺失或模式不一致时，插件记录完整性故障，停用后续的 `dev_exec`。Windows ACL 后端的 `partial` 表示实际约束范围有限。`requiresNetwork` 是分类事实，网络限制由宿主环境负责。 [受控执行实现](../src/executor/dev-exec.ts) · [DSH 执行与沙箱契约](research/exec-contracts.md)
 
 ### 自动复核接入前的实现差异
 
@@ -100,7 +100,7 @@ DSH 工具管线消费 `ask`，调用原生 Approval Service，再按 Answerer w
 
 单次覆盖在拒绝关联和计数稳定后开发。只对仍符合确定性边界的 Reviewer 拒绝开放，由用户在可信界面明确授权一次，绑定会话、Agent、原拒绝记录、操作指纹、精确参数、工作区及当前策略修订。建议有效期 5 分钟，重试上限 1 次，原子消费。重试进入新的原生审批调用，执行前重新校验。硬拒绝、沙箱拒绝和用户明确拒绝维持原结论。跨会话、参数变化、过期、重复消费均按无授权处理。
 
-**0.5.0 已实现计数部分**：操作指纹包含会话、工具、程序、子命令、操作集合、规范化目标、联网/环境标记与配置修订；同一回合内命中既有指纹的请求直接复用「已拒绝」，不再推理（记为 `duplicate-denial`）。每会话按回合维护连续拒绝数与最近 50 次窗口：连续 3 次拒绝，或窗口内累计 10 次拒绝后，本回合剩余请求改为人工应答（资格原因 `review-budget-exhausted`）。批准与人工结论会打断连续计数，取消、超时与失败分别计数但不计入拒绝。**一次性覆盖仍是后续工作**：它需要先在 Desktop 验收真实的拒绝关联与计数稳定，再在可信界面提供授权入口。
+**0.5.0 已实现计数部分**：操作指纹包含会话、工具、程序、子命令、操作集合、规范化目标、联网/环境标记与配置修订；同一回合内命中既有指纹的请求直接复用「已拒绝」，不再推理（记为 `duplicate-denial`）。每会话按回合维护连续拒绝数与最近 50 次窗口：连续 3 次拒绝，或窗口内累计 10 次拒绝后，本回合剩余请求改为人工应答（资格原因 `review-budget-exhausted`）。批准与人工结论会打断连续计数，取消、超时与失败分别计数但不计入拒绝。**可选的转人工覆盖已实现**：部署设置 `review.onDeny: ask-user` 后，模型拒绝会交回原生人工审批，用户允许一次即完成该请求的覆盖；默认 `reject` 保持模型拒绝直接结束。带精确重试令牌、跨会话/并发重复消费校验的更强覆盖仍属后续工作。
 
 ## 4. Desktop 审批界面与审计
 

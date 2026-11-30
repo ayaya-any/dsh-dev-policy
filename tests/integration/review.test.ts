@@ -446,6 +446,26 @@ test('模型拒绝 → rejected，并复用同一等价操作的拒绝结论', a
   assert.equal(host.llmCalls.length, 1)
 })
 
+test('模型拒绝且 onDeny: ask-user 时，人工允许一次可覆盖', async () => {
+  const host = createFakeHost({
+    llmText: '{"decision":"deny","reasonCode":"no-authorization","reason":"任务没有要求提交"}',
+    review: { onDeny: 'ask-user' },
+  })
+  plugin.apply(host.ctx, rowConfig({ review: { onDeny: 'ask-user' } }))
+  const agent = agentStub()
+  const exec = execStub('c-override-deny', 'git commit -m "fix review"', agent)
+  await gate(host, exec)
+
+  const result = await approve(host, exec, 'allowed-once')
+  assert.equal(result.outcome, 'allowed-once', '人工允许一次覆盖模型拒绝')
+  assert.equal(result.nextCalls, 1, '模型拒绝后交给原生人工审批')
+  assert.equal(host.llmCalls.length, 1)
+
+  const context = await approvalContext(host, 'c-override-deny')
+  assert.equal(context.aiReview.status, 'denied', '审计仍保留模型的拒绝结论')
+  assert.equal(context.aiReview.decision, 'deny')
+})
+
 test('模型要求人工 → next()，并记录 human 结论', async () => {
   const host = createFakeHost({
     llmText: '{"decision":"human","reasonCode":"insufficient-evidence","reason":"任务摘录被截断"}',

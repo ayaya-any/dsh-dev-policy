@@ -320,8 +320,8 @@ export function registerSettingsRoutes(deps: SettingsRouteDeps): (() => void) | 
  * 计算 `GET /state` 的响应体。
  *
  * 纯函数：只读宿主与磁盘，不修改任何状态，也不抛异常。设置页描述的是「这个部署」，
- * 与会话无关，因此默认工作区固定取 `process.cwd()`，再用它去加载生效配置、校验结果
- * 与工作区目录。
+ * 但目录解析需要一个真实工作区：优先取当前已 materialize 会话的会话工作区，
+ * 取不到时才退回 `process.cwd()`。
  *
  * `options.rowConfig` 只由保存路径使用：保存会触发插件重新挂载，当前运行时仍持有旧
  * 的行配置；传入刚写入的那一份后，状态改用 `runtime.configForRow()` 重新计算，避免
@@ -335,7 +335,7 @@ export function buildSettingsState(
   deps: SettingsRouteDeps,
   options: SettingsStateOptions = {},
 ): Record<string, any> {
-  const workspaceRoot = process.cwd()
+  const workspaceRoot = resolveSettingsWorkspace(deps.ctx)
   const effective = readEffectiveConfig(deps.runtime, workspaceRoot, deps.logger, options.rowConfig)
   const config = effective.config
   const profile = typeof config.profile === 'string' && config.profile !== ''
@@ -1138,11 +1138,12 @@ async function saveSettings(
 
   // 先取一次当前生效值：时间上限、工作区目录与复核配置的跨字段校验都要和真实生效值比较。
   const current = buildSettingsState(deps)
-  const effective = readEffectiveConfig(deps.runtime, process.cwd(), deps.logger)
+  const workspaceRoot = resolveSettingsWorkspace(deps.ctx)
+  const effective = readEffectiveConfig(deps.runtime, workspaceRoot, deps.logger)
   const validated = validateSettingsPatch(parsed, {
     maxTimeoutMs: typeof current.maxTimeoutMs === 'number' ? current.maxTimeoutMs : undefined,
     pathContext: {
-      workspaceRoot: process.cwd(),
+      workspaceRoot,
       dshHome: typeof effective.config.dshHome === 'string' ? effective.config.dshHome : '',
       userProfile: typeof effective.config.userProfile === 'string' ? effective.config.userProfile : '',
     },
@@ -1517,6 +1518,33 @@ function hasPath(value: Record<string, any>, path: readonly string[]): boolean {
     current = current[key]
   }
   return true
+}
+
+/**
+ * 解析设置页用于目录校验的会话工作区。
+ *
+ * Host 进程可以同时服务多个会话，`process.cwd()` 不是任何一个会话的工作区。这里优先
+ * 取第一个已 materialize 会话的工作区；服务不可用或没有会话时才退回进程 cwd。
+ */
+function resolveSettingsWorkspace(ctx: any): string {
+  try {
+    const workingDirectory = getService(ctx, 'workingDirectory')
+    const agents = getService(ctx, 'agents')
+    const list = typeof agents?.list === 'function' ? agents.list() : []
+    if (workingDirectory !== undefined && typeof workingDirectory.get === 'function' && Array.isArray(list)) {
+      for (const agent of list) {
+        try {
+          const root = workingDirectory.get(agent?.session)
+          if (typeof root === 'string' && root.trim() !== '') return root
+        } catch {
+          // 单个会话读取失败时继续尝试下一个。
+        }
+      }
+    }
+  } catch {
+    // 服务不可用时退回 cwd。
+  }
+  return process.cwd()
 }
 
 /**
