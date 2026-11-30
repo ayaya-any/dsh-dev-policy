@@ -929,6 +929,21 @@ function restrictProfileBehavior(
       continue
     }
     const current = trustedBehavior[key]
+    // 安全复合命令是放宽开关：项目层只能关闭，不能打开。
+    if (key === 'allowSafeCompound') {
+      if (next === true && current !== true) {
+        violations.push({
+          path: itemPath,
+          message: '项目层不得开启安全复合命令自动放行',
+        })
+        continue
+      }
+      if (next === false) {
+        ensureMapping(targetFactory(), 'behavior')[key] = false
+        warnings.push({ path: itemPath, message: '项目层关闭了安全复合命令自动放行' })
+      }
+      continue
+    }
     if (typeof current === 'boolean') {
       if (current === next) continue
       if (current && !next) {

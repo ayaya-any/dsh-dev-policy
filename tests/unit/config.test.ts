@@ -588,7 +588,7 @@ test('a project layer may only tighten: rules, protected paths, directories, she
     profiles: {
       'windows-dev': {
         paths: { build: '${WORKSPACE}/.dsh-work/build-2', cache: '.cache/dsh' },
-        behavior: { preferOfflineDependencies: true },
+        behavior: { preferOfflineDependencies: true, allowSafeCompound: false },
       },
     },
     policy: { timeoutMs: 60000, shellTools: 'restrict' },
@@ -607,6 +607,7 @@ test('a project layer may only tighten: rules, protected paths, directories, she
   assert.equal(result.value.profiles['windows-dev'].paths.build, '${WORKSPACE}/.dsh-work/build-2')
   assert.equal(result.value.profiles['windows-dev'].paths.cache, '.cache/dsh')
   assert.equal(result.value.profiles['windows-dev'].behavior.preferOfflineDependencies, true)
+  assert.equal(result.value.profiles['windows-dev'].behavior.allowSafeCompound, false)
   assert.equal(result.value.policy.timeoutMs, 60000)
   assert.equal(result.value.policy.shellTools, 'restrict')
   assert.equal(result.value.defaults.unmatched, 'deny')
@@ -619,6 +620,13 @@ test('a project layer may only tighten: rules, protected paths, directories, she
   assert.equal(result.effective.profiles['windows-dev'].paths.temp, '${WORKSPACE}/.dsh-work/tmp')
   assert.equal(result.effective.profiles['windows-dev'].behavior.preferExistingLockfiles, true)
   assert.equal(result.effective.profiles['windows-dev'].behavior.useExistingCmakePresets, true)
+  assert.equal(result.effective.profiles['windows-dev'].behavior.allowSafeCompound, false)
+
+  // 项目层不得把安全复合命令自动放行打开。
+  const strictCompound = projectResult(trustedFor('windows-strict'), {
+    profiles: { 'windows-strict': { behavior: { allowSafeCompound: true } } },
+  })
+  assert.ok(findViolation(strictCompound, 'profiles.windows-strict.behavior.allowSafeCompound', /不得开启/))
   assert.equal(result.effective.policy.timeoutMs, 60000)
   assert.equal(result.effective.policy.maxTimeoutMs, 600000)
   assert.equal(result.effective.policy.shellTools, 'restrict')

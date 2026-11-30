@@ -172,7 +172,7 @@ export const PROFILE_PATH_KEYS: readonly string[] = Object.freeze([
   'venv',
 ])
 
-/** `profiles.<preset>.behavior` 下的行为开关；`true` 表示保守选项。 */
+/** `profiles.<preset>.behavior` 下的行为开关；除 `allowSafeCompound` 外，`true` 表示保守选项。 */
 export const PROFILE_BEHAVIOR_KEYS: readonly string[] = Object.freeze([
   'preferExistingLockfiles',
   'preferOfflineDependencies',
