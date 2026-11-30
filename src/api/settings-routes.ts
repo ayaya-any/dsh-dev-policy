@@ -35,6 +35,7 @@ import {
   REVIEW_TIMEOUT_MAX_MS,
   REVIEW_TIMEOUT_MIN_MS,
 } from '../review/contracts.js'
+import { isReviewConfigured, readReviewConfig } from '../review/eligibility.js'
 
 /** 设置页面的路由前缀；Host 与浏览器半侧必须使用同一个值。 */
 export const SETTINGS_ROUTE_PREFIX = '/dsh-dev-policy-7342'
@@ -125,6 +126,18 @@ interface SettingsState {
   review: SettingsReviewState
 }
 
+/** `buildSettingsState` 的选项。 */
+export interface SettingsStateOptions {
+  /**
+   * 刚写入本插件行的配置。
+   *
+   * 保存会触发宿主重新挂载插件；旧运行时的 `rowConfig` 不会随写入更新，因此按
+   * 默认可写路径重算状态会得到保存前的值。传入这份新配置后，状态改用
+   * `runtime.configForRow()` 重新加载，保存响应才能如实展示写入后的生效值。
+   */
+  rowConfig?: Record<string, any>
+}
+
 /** 设置页展示的 AI 复核状态。 */
 interface SettingsReviewState {
   /** 是否在配置里启用。 */
@@ -190,12 +203,19 @@ interface EffectiveConfigView {
   config: Record<string, any>
   /** 实际参与合并的层名。 */
   layers: string[]
+  /** 配置加载器报告的字段级诊断。 */
+  errors: SettingsConfigError[]
 }
 
-/** 全局配置文件可能覆盖的设置页字段，以及它们在配置文件里的键路径。 */
+/**
+ * 全局配置文件可能覆盖的设置页字段，以及它们在配置文件里的键路径。
+ *
+ * `shellTools` 不在这里：设置页按预设保存到 `profiles.<preset>.shellTools`，而运行时
+ * 也优先读取预设级字段；全局层的 `policy.shellTools` 只是预设缺失时的兜底，不会覆盖
+ * 页面写入的预设级值。它的覆盖检查在 {@link readOverriddenFields} 里按当前预设做。
+ */
 const OVERRIDE_PROBES: readonly OverrideProbe[] = [
   { field: 'profile', path: ['profile'] },
-  { field: 'shellTools', path: ['policy', 'shellTools'] },
   { field: 'trustedRoots', path: ['workspace', 'trustedRoots'] },
   { field: 'protectedPaths', path: ['workspace', 'protectedPaths'] },
   { field: 'auditEnabled', path: ['audit', 'enabled'] },
@@ -302,12 +322,20 @@ export function registerSettingsRoutes(deps: SettingsRouteDeps): () => void {
  * 与会话无关，因此默认工作区固定取 `process.cwd()`，再用它去加载生效配置、校验结果
  * 与工作区目录。
  *
+ * `options.rowConfig` 只由保存路径使用：保存会触发插件重新挂载，当前运行时仍持有旧
+ * 的行配置；传入刚写入的那一份后，状态改用 `runtime.configForRow()` 重新计算，避免
+ * 「保存成功但页面显示旧值」。
+ *
  * @param deps 注册所需的宿主依赖
+ * @param options 保存响应专用的行配置覆盖
  * @returns 契约固定的响应体
  */
-export function buildSettingsState(deps: SettingsRouteDeps): Record<string, any> {
+export function buildSettingsState(
+  deps: SettingsRouteDeps,
+  options: SettingsStateOptions = {},
+): Record<string, any> {
   const workspaceRoot = process.cwd()
-  const effective = readEffectiveConfig(deps.runtime, workspaceRoot, deps.logger)
+  const effective = readEffectiveConfig(deps.runtime, workspaceRoot, deps.logger, options.rowConfig)
   const config = effective.config
   const profile = typeof config.profile === 'string' && config.profile !== ''
     ? config.profile
@@ -322,6 +350,12 @@ export function buildSettingsState(deps: SettingsRouteDeps): Record<string, any>
     positiveIntegerOr(profileConfig.maxTimeoutMs, DEFAULT_MAX_TIMEOUT_MS),
     positiveIntegerOr(isPlainObject(config.policy) ? config.policy.maxTimeoutMs : undefined, DEFAULT_MAX_TIMEOUT_MS),
   )
+  const review = options.rowConfig === undefined
+    ? readReviewState(deps.runtime, workspaceRoot)
+    : readReviewState(deps.runtime, workspaceRoot, {
+      config,
+      providerAvailable: llmStreamAvailable(deps.ctx),
+    })
 
   const state: Record<string, any> = {
     ok: true,
@@ -348,13 +382,13 @@ export function buildSettingsState(deps: SettingsRouteDeps): Record<string, any>
     auditDirectory: typeof deps.runtime?.auditDirectory === 'string' ? deps.runtime.auditDirectory : '',
     writable: detectWritable(deps.ctx),
     overridden: readOverriddenFields(configPath, deps.logger, profile),
-    errors: readConfigErrors(deps.runtime),
+    errors: options.rowConfig === undefined ? readConfigErrors(deps.runtime) : effective.errors,
     directories,
     pathTemplates: readPathTemplates(profileConfig, directories),
     rules: Array.isArray(config.rules) ? config.rules.length : 0,
     layers: effective.layers,
     configPath,
-    review: readReviewState(deps.runtime, workspaceRoot),
+    review,
   } satisfies SettingsState
   return state
 }
@@ -636,8 +670,9 @@ function checkIntegerRange(
  * 把 patch 合并进插件行的 `config`。
  *
  * 只覆盖 patch 里出现的键，其余小节与键原样保留；嵌套小节先浅拷贝再写入叶子，因此
- * 不会修改入参，也不会丢掉同一小节里的其它字段。按预设保存的字段写到
- * `profiles.<activeProfile>`：同一次保存里改了预设时，调用方必须把**新预设**传进来。
+ * 不会修改入参，也不会丢掉同一小节里的其它字段。`shellTools`、`profileTimeoutMs`、
+ * `preferOfflineDependencies` 与 `paths` 按预设写到 `profiles.<activeProfile>`：同一次
+ * 保存里改了预设时，调用方必须把**新预设**传进来。
  *
  * @param rowConfig 当前插件行的 `config`
  * @param patch 已经通过 {@link validateSettingsPatch} 的改动
@@ -657,7 +692,11 @@ export function applySettingsPatch(
     next.profile = patch.profile
   }
   if (patch.shellTools !== undefined) {
-    next = withNestedValue(next, ['policy', 'shellTools'], patch.shellTools)
+    // 运行时的读取顺序是 `profiles.<preset>.shellTools` 优先、`policy.shellTools` 兜底；
+    // 设置页写入预设级字段，否则内置预设里的同名字段会一直遮住页面上的改动。
+    next = profile !== ''
+      ? withNestedValue(next, ['profiles', profile, 'shellTools'], patch.shellTools)
+      : withNestedValue(next, ['policy', 'shellTools'], patch.shellTools)
   }
   if (patch.trustedRoots !== undefined) {
     const roots = Array.isArray(patch.trustedRoots) ? [...patch.trustedRoots] : patch.trustedRoots
@@ -956,11 +995,9 @@ function projectAiReview(value: unknown): Record<string, any> | null {
   }
 }
 
-/**
- * 读 AI 复核状态；宿主没有提供该能力时返回「未启用」的稳定形状。
- */
-function readReviewState(runtime: any, workspaceRoot: string): SettingsReviewState {
-  const empty: SettingsReviewState = {
+/** AI 复核状态的稳定空形状。 */
+function emptyReviewState(): SettingsReviewState {
+  return {
     enabled: false,
     mode: 'ask-user',
     configured: false,
@@ -983,6 +1020,42 @@ function readReviewState(runtime: any, workspaceRoot: string): SettingsReviewSta
       budgetExhausted: false,
     },
   }
+}
+
+/**
+ * 读 AI 复核状态；宿主没有提供该能力时返回「未启用」的稳定形状。
+ *
+ * 保存响应会传入 `override`：可编辑的 `review.*` 字段改从刚写入的生效配置读取，
+ * 而在册请求、最近未通过原因与计数仍取自当前运行时的注册表。否则保存后页面会继续
+ * 显示旧的复核开关与 Provider/模型。
+ */
+function readReviewState(
+  runtime: any,
+  workspaceRoot: string,
+  override?: { config: Record<string, any>; providerAvailable: boolean },
+): SettingsReviewState {
+  const base = readReviewStatus(runtime, workspaceRoot)
+  if (override === undefined) return base
+  const view = readReviewConfig(override.config)
+  return {
+    ...base,
+    enabled: view.enabled,
+    mode: view.mode,
+    // 旧上下文可能已经随插件重挂载失效；此前已经配置成功时保持为真，
+    // 避免只改 Provider/模型就把「已生效」误显示成「未生效」。
+    configured: isReviewConfigured(view)
+      && override.config.degraded !== true
+      && (override.providerAvailable || base.configured),
+    provider: view.provider,
+    model: view.model,
+    timeoutMs: view.timeoutMs,
+    operations: [...view.operations],
+  }
+}
+
+/** 从当前运行时的生效配置与复核注册表投影出状态。 */
+function readReviewStatus(runtime: any, workspaceRoot: string): SettingsReviewState {
+  const empty = emptyReviewState()
   let status: unknown
   try {
     status = typeof runtime?.review?.status === 'function' ? runtime.review.status(workspaceRoot) : undefined
@@ -1023,6 +1096,12 @@ function readReviewState(runtime: any, workspaceRoot: string): SettingsReviewSta
       budgetExhausted: stats.budgetExhausted === true,
     },
   }
+}
+
+/** 当前部署是否组合出可用于推理的模型服务（与运行时复核资格一致）。 */
+function llmStreamAvailable(ctx: any): boolean {
+  const llm = getService(ctx, 'llm')
+  return llm !== undefined && llm !== null && typeof llm.stream === 'function'
 }
 
 /** 把任意值收窄成非负整数；非法值按 0 处理。 */
@@ -1095,14 +1174,53 @@ async function saveSettings(
   const activeProfile = typeof validated.patch.profile === 'string' && validated.patch.profile !== ''
     ? validated.patch.profile
     : current.profile
+  let savedRowConfig: Record<string, any> | undefined
   try {
-    await editor.edit(entry, (row: any) => applySettingsPatch(row ?? {}, validated.patch, activeProfile))
+    await editor.edit(entry, (row: any) => {
+      const next = applySettingsPatch(row ?? {}, validated.patch, activeProfile)
+      savedRowConfig = next
+      return next
+    })
   } catch (error) {
     writeJson(res, 500, { ok: false, error: '保存失败：' + messageOf(error) })
     return
   }
 
-  writeJson(res, 200, { ok: true, state: buildSettingsState(deps) })
+  // 保存会触发宿主重新挂载插件，当前运行时仍持有旧的行配置。响应必须按刚写入的
+  // 配置重新计算：保存回调返回的下一份配置就是编辑器写入的契约值，优先用它；
+  // 只有回调没有给出配置时才去读编辑器完成 reconcile 后的 entry。
+  const committed = savedRowConfig ?? readCommittedRowConfig(editor, entry)
+  if (committed === undefined) {
+    // 理论上不可能走到这里（save 回调一定会给出下一份配置）。万一编辑器没有返回任何
+    // 可读配置，就不要用旧运行时重算状态——那会把刚保存的值覆盖回旧值。省略 state，
+    // 浏览器半侧会保留用户输入并仍然显示「已保存」。
+    writeJson(res, 200, { ok: true })
+    return
+  }
+  writeJson(res, 200, { ok: true, state: buildSettingsState(deps, { rowConfig: committed }) })
+}
+
+/**
+ * 读取配置编辑器在 reconcile 之后为本插件行保存的完整配置。
+ *
+ * 只在能证明是同一行（id 相同，name 在两边都有值时也必须相同）时返回；任何读取
+ * 失败都退回保存流程自己算出的配置，绝不因为诊断路径影响响应。
+ */
+function readCommittedRowConfig(editor: any, entry: any): Record<string, any> | undefined {
+  try {
+    if (typeof editor?.entries !== 'function') return undefined
+    const entries = editor.entries()
+    if (!Array.isArray(entries)) return undefined
+    const entryId = typeof entry?.options?.id === 'string' ? entry.options.id : ''
+    if (entryId === '') return undefined
+    const entryName = typeof entry?.options?.name === 'string' ? entry.options.name : ''
+    const match = entries.find((candidate: any) =>
+      candidate?.options?.id === entryId
+      && (entryName === '' || candidate?.options?.name === entryName))
+    return isPlainObject(match?.options?.config) ? match.options.config : undefined
+  } catch {
+    return undefined
+  }
 }
 
 /**
@@ -1156,20 +1274,33 @@ function writeJson(res: ServerResponse, status: number, body: unknown): void {
 /* ------------------------------------------------------------------ */
 
 /**
- * 读取生效配置与层名；失败时退回空配置，绝不抛错。
+ * 读取生效配置、层名与诊断；失败时退回空配置，绝不抛错。
+ *
+ * 提供 `rowConfig` 时优先用运行时的 `configForRow()` 重新加载：保存触发的重新挂载
+ * 尚未完成时，旧运行时的 `configFor()` 仍指向保存前的行配置。
  */
 function readEffectiveConfig(
   runtime: any,
   workspaceRoot: string,
   logger: SettingsLogger,
+  rowConfig?: Record<string, any>,
 ): EffectiveConfigView {
   try {
-    const loaded = typeof runtime?.configFor === 'function' ? runtime.configFor(workspaceRoot) : undefined
+    let loaded: any
+    if (rowConfig !== undefined && typeof runtime?.configForRow === 'function') {
+      loaded = runtime.configForRow(rowConfig, workspaceRoot)
+    } else {
+      loaded = typeof runtime?.configFor === 'function' ? runtime.configFor(workspaceRoot) : undefined
+    }
     const config: Record<string, any> = isPlainObject(loaded?.config) ? loaded.config : {}
-    return { config, layers: readLayerNames(loaded?.layers, config.layers) }
+    return {
+      config,
+      layers: readLayerNames(loaded?.layers, config.layers),
+      errors: projectConfigErrors(loaded?.errors),
+    }
   } catch (error) {
     warnOnce(logger, 'dsh-dev-policy: 读取生效配置失败，设置页改用默认值：' + messageOf(error))
-    return { config: {}, layers: [] }
+    return { config: {}, layers: [], errors: [] }
   }
 }
 
@@ -1296,14 +1427,21 @@ function readAuditEnabled(config: Record<string, any>): boolean {
 function readConfigErrors(runtime: any): SettingsConfigError[] {
   try {
     const validation = runtime?.validateConfiguration?.(undefined)
-    const entries = Array.isArray(validation?.errors) ? validation.errors : []
-    return entries.map((entry: any) => ({
-      path: typeof entry?.path === 'string' ? entry.path : '',
-      message: typeof entry?.message === 'string' ? entry.message : '',
-    }))
+    return projectConfigErrors(validation?.errors)
   } catch {
     return []
   }
+}
+
+/**
+ * 把配置加载器或校验器的诊断投影成设置页使用的两项。
+ */
+function projectConfigErrors(entries: unknown): SettingsConfigError[] {
+  if (!Array.isArray(entries)) return []
+  return entries.map((entry: any) => ({
+    path: typeof entry?.path === 'string' ? entry.path : '',
+    message: typeof entry?.message === 'string' ? entry.message : '',
+  }))
 }
 
 /**
@@ -1320,9 +1458,9 @@ function resolveConfigPath(config: Record<string, any>, dshHome: string): string
 /**
  * 读出被全局配置文件覆盖的设置页字段名。
  *
- * 除固定的顶层键外，还要按当前预设检查两个按预设保存的字段（超时与离线偏好）。
- * 只检查这些键是否在该文件里**出现**（值是否合法由配置加载器负责）：一旦出现，
- * 部署补丁层的同名字段就不会生效，设置页据此提示用户。
+ * 除固定的顶层键外，还要按当前预设检查按预设保存的字段（`shellTools`、超时、离线
+ * 偏好与五个目录）。只检查这些键是否在该文件里**出现**（值是否合法由配置加载器
+ * 负责）：一旦出现，部署补丁层的同名字段就不会生效，设置页据此提示用户。
  * 文件不存在、读取失败或解析失败时返回空数组，并且只记一条警告。
  */
 function readOverriddenFields(configPath: string, logger: SettingsLogger, profile: string): string[] {
@@ -1356,6 +1494,7 @@ function readOverriddenFields(configPath: string, logger: SettingsLogger, profil
   }
   // 按预设保存的字段：只有当前预设那一份才算覆盖。
   if (profile !== '') {
+    if (hasPath(parsed, ['profiles', profile, 'shellTools'])) overridden.push('shellTools')
     if (hasPath(parsed, ['profiles', profile, 'timeoutMs'])) overridden.push('profileTimeoutMs')
     if (hasPath(parsed, ['profiles', profile, 'behavior', 'preferOfflineDependencies'])) {
       overridden.push('preferOfflineDependencies')

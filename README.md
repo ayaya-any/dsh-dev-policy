@@ -115,7 +115,8 @@ token（`corner-shape: round` 退出主题统一的超椭圆圆角），亮色�
 放出来会变成无效开关。
 
 保存通过宿主提供的配置编辑器写进**本插件行的 `config`（部署补丁层）**，因此不需要手改
-`cordis.patch.yml`；保存会让 Host 重新挂载本插件，这是宿主的行为。如果同时存在手写的
+`cordis.patch.yml`；保存会让 Host 重新挂载本插件，这是宿主的行为。保存响应按刚写入的配置
+重新加载后计算，因此页面不会再用保存前的快照覆盖用户刚改好的值。如果同时存在手写的
 `${DSH_HOME}/dev-policy/config.yaml`，后者的同名项优先级更高，页面会把这类字段标出来。
 没有组合 `configEditor` 的部署里，设置页面是只读的。
 
@@ -246,7 +247,12 @@ workspace:
     - 'D:/Company/secrets/**'
 
 policy:
+  # 预设缺少 shellTools 时的兜底；内置预设都自带该字段，通常应改下面的预设级值。
   shellTools: ask               # ask | restrict
+
+profiles:
+  windows-dev:
+    shellTools: ask             # 设置页面写的是这一层，运行时优先读取它
 
 # 可选 AI 复核。默认关闭；四项齐备且会话选中审查时才生效。
 review:
@@ -436,8 +442,8 @@ ID、原因码与所依据的事实——但不会运行任何东西。`validate
   脚本块、管道、重定向、命令串联、调用运算符、`Invoke-Expression`、再入 `cmd`/`pwsh`、`--%`
   ——都会被报告为无法分析，永远不会自动放行。
 - **原始 shell 工具不会被替换。** `windows-dev` 与 `windows-build` 把原始 shell 调用升级为审批；
-  只有 `windows-strict` 会隐藏它们（`policy.shellTools: restrict`），而且是在创建 agent 时按
-  agent 施加。
+  只有 `windows-strict` 会隐藏它们（`profiles.windows-strict.shellTools: restrict`），而且是在
+  创建 agent 时按 agent 施加。
 - **不使用 `fs/write-intent` 做拒绝。** 该事件只用于选择 provider guard，没有拒绝分支；拒绝走
   `tools/pre-execute` 与 `ctx.tools.guard`，与随包发布的文档一致。
 - **Windows 进程沙箱会忽略 `additionalWritableRoots`。** 因此不支持会话工作区之外的构建或缓存

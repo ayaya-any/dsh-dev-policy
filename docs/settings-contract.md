@@ -179,7 +179,7 @@ Host 行为：
 2. `writable === false`（没有 `configEditor` 或 `ctx.fiber.entry` 缺失）→ `409 { "ok": false, "error": "当前部署无法保存设置…" }`。
 3. 保存：把上述值写进**本插件行的 `config`**（部署补丁层），再用 `configEditor.edit(entry, current => next)`：
    - `profile` → `config.profile`
-   - `shellTools` → `config.policy.shellTools`
+   - `shellTools` → `config.profiles.<profile>.shellTools`
    - `trustedRoots` → `config.workspace.trustedRoots`
    - `protectedPaths` → `config.workspace.protectedPaths`
    - `auditEnabled` → `config.audit.enabled`
@@ -192,7 +192,13 @@ Host 行为：
      → `config.review.enabled` / `mode` / `provider` / `model` / `timeoutMs` / `operations`
    `<profile>` 是**本次保存后**生效的预设：同一次请求里给了 `profile` 就写新预设，否则写当前预设。
    只覆盖请求里出现的键，其余原样保留。
+   `shellTools` 必须写预设级字段：运行时读取顺序是 `profiles.<preset>.shellTools` 优先、
+   `policy.shellTools` 兜底，写 `policy` 级会被内置预设的同名字段遮住。
 4. 成功 → `200 { "ok": true, "state": { …与 GET /state 同构… } }`。
+   保存会触发宿主重新挂载插件；`state` 必须按刚写入的插件行配置重新加载后计算，
+   不能复用保存前运行时的配置快照，否则页面会把「已保存」误显示成保存前的值。
+   如果编辑器没有返回可读的已写入配置，可以省略 `state`；浏览器半侧会保留用户输入。
+
 5. `edit()` 抛错 → `500 { "ok": false, "error": "保存失败：<消息>" }`，不要吞掉原因。
 
 保存会让 Host 重新挂载本插件（配置行变更），这是宿主行为，不需要补偿；审计保留天数与轮转大小

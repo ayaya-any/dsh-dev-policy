@@ -6,11 +6,13 @@
  */
 
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { Readable } from 'node:stream'
 import test from 'node:test'
 
+import { loadPolicyConfig } from '../../src/config/load.js'
 import {
   SETTINGS_ROUTE_PREFIX,
   applySettingsPatch,
@@ -74,6 +76,25 @@ function fakeRuntime(config: Record<string, any> = {}) {
       },
     }),
     validateConfiguration: () => ({ errors: [], layers: ['bundle-default'] }),
+  }
+}
+
+/** 用真实分层加载器构造只读状态替身：行配置变化会改变生效配置。 */
+function runtimeFromRow(rowConfig: Record<string, any>, dshHome: string): any {
+  const workspaceRoot = process.cwd()
+  const load = (config: Record<string, any>) => loadPolicyConfig({
+    workspaceRoot,
+    dshHome,
+    userProfile: dshHome,
+    rowConfig: config,
+    useCache: false,
+  })
+  return {
+    auditDirectory: '',
+    configFor: () => load(rowConfig),
+    configForRow: (next: Record<string, any>) => load(next),
+    review: { status: () => undefined },
+    validateConfiguration: () => ({ errors: [] }),
   }
 }
 
@@ -207,11 +228,17 @@ test('配置合并：四个字段各自映射到配置里的正确位置', () =>
     shellTools: 'restrict',
     trustedRoots: ['E:/x'],
     auditEnabled: false,
-  })
+  }, 'windows-strict')
   assert.equal(merged.profile, 'windows-strict')
-  assert.equal(merged.policy.shellTools, 'restrict')
+  assert.equal(merged.profiles['windows-strict'].shellTools, 'restrict', 'shellTools 必须写在运行时优先读取的预设级字段')
+  assert.equal(merged.policy, undefined, 'shellTools 不再写会被预设遮住的 policy 级字段')
   assert.deepEqual(merged.workspace.trustedRoots, ['E:/x'])
   assert.equal(merged.audit.enabled, false)
+
+  // 没有预设上下文时仍退回 policy 级字段，避免丢掉改动的兜底路径。
+  const anonymous = applySettingsPatch({}, { shellTools: 'restrict' })
+  assert.equal(anonymous.policy.shellTools, 'restrict')
+  assert.equal(anonymous.profiles, undefined)
 })
 
 test('配置合并：新增字段写入正确路径，并按预设保存', () => {
@@ -343,6 +370,72 @@ test('状态视图：新增字段被全局配置覆盖时出现在 overridden �
   ])
 })
 
+test('状态视图：shellTools 写入预设级字段后能正确回显', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-dev-policy-shell-tools-'))
+  try {
+    const row = applySettingsPatch({}, { shellTools: 'restrict' }, 'windows-dev')
+    const runtime = runtimeFromRow(row, join(dir, '.dsh'))
+    const state = buildSettingsState({ ctx: fakeCtx(), runtime, version: '0.5.0', logger })
+    assert.equal(state.shellTools, 'restrict', '内置预设的 ask 不得再遮住页面写入的 restrict')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('状态视图：保存响应按传入的新行配置计算，而不是旧运行时', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-dev-policy-save-state-'))
+  try {
+    const dshHome = join(dir, '.dsh')
+    // 运行时模拟保存前的插件行：空配置；不传 rowConfig 时它只能读到默认值。
+    const runtime = runtimeFromRow({}, dshHome)
+    const nextRow = applySettingsPatch({}, {
+      shellTools: 'restrict',
+      trustedRoots: ['E:/trusted'],
+      auditRetentionDays: 7,
+    }, 'windows-dev')
+
+    const stale = buildSettingsState({ ctx: fakeCtx(), runtime, version: '0.5.0', logger })
+    assert.equal(stale.shellTools, 'ask')
+    assert.equal(stale.auditRetentionDays, 30)
+
+    const saved = buildSettingsState({ ctx: fakeCtx(), runtime, version: '0.5.0', logger }, { rowConfig: nextRow })
+    assert.equal(saved.shellTools, 'restrict')
+    assert.deepEqual(saved.trustedRoots, ['E:/trusted'])
+    assert.equal(saved.auditRetentionDays, 7)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('状态视图：只有当前预设的 shellTools 才算被全局配置覆盖', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-dev-policy-shell-override-'))
+  try {
+    const file = join(dir, 'config.yaml')
+
+    // policy 级字段只是预设缺失时的兜底，不会覆盖页面写入的预设级字段。
+    writeFileSync(file, ['policy:', '  shellTools: restrict'].join('\n'))
+    const policyOnly = buildSettingsState({
+      ctx: fakeCtx(),
+      runtime: fakeRuntime({ sourcePaths: { global: file } }),
+      version: '0.5.0',
+      logger,
+    })
+    assert.equal(policyOnly.overridden.includes('shellTools'), false)
+
+    // 全局层直接写当前预设的 shellTools 时，页面写入才会被覆盖。
+    writeFileSync(file, ['profiles:', '  windows-dev:', '    shellTools: restrict'].join('\n'))
+    const profileLevel = buildSettingsState({
+      ctx: fakeCtx(),
+      runtime: fakeRuntime({ sourcePaths: { global: file } }),
+      version: '0.5.0',
+      logger,
+    })
+    assert.equal(profileLevel.overridden.includes('shellTools'), true)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('状态视图：没有 configEditor 或没有 profile 行时报告为只读', () => {
   const noEditor = buildSettingsState({ ctx: fakeCtx({ hasEditor: false }), runtime: fakeRuntime(), version: '0.3.0', logger })
   assert.equal(noEditor.writable, false)
@@ -380,6 +473,119 @@ test('状态视图：webServer 缺失时注册退化为空操作而不是抛错'
   const dispose = registerSettingsRoutes({ ctx, runtime: fakeRuntime(), version: '0.3.0', logger })
   assert.equal(typeof dispose, 'function')
   assert.equal(typeof dispose(), 'undefined')
+})
+
+test('保存接口：成功响应用新行配置计算状态，并写入预设级 shellTools', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-dev-policy-save-http-'))
+  try {
+    const dshHome = join(dir, '.dsh')
+    const userProfile = join(dir, 'user')
+    const workspaceRoot = process.cwd()
+    const initialRow: Record<string, any> = {}
+    let committedRow: Record<string, any> = initialRow
+
+    // 与真实运行时一致：configFor 读取保存前的行配置，configForRow 读取传入的新配置。
+    const load = (rowConfig: Record<string, any>) => loadPolicyConfig({
+      workspaceRoot,
+      dshHome,
+      userProfile,
+      rowConfig,
+      useCache: false,
+    })
+    const runtime = {
+      auditDirectory: '',
+      configFor: () => load(initialRow),
+      configForRow: (rowConfig: Record<string, any>) => load(rowConfig),
+      review: { status: () => undefined },
+      validateConfiguration: () => ({ errors: [] }),
+    }
+
+    let handler: ((request: any, response: any) => Promise<void>) | undefined
+    const services: Record<string, any> = {
+      configEditor: {
+        edit: async (_entry: any, change: (current: any, inherited: any) => any) => {
+          committedRow = change(initialRow, {})
+        },
+        entries: () => [
+          { options: { id: 'dev-policy', name: 'dsh-dev-policy', config: committedRow } },
+        ],
+      },
+      webServer: {
+        register: (route: any) => {
+          handler = route.handler
+          return () => {}
+        },
+      },
+    }
+    const ctx = {
+      fiber: { entry: { id: 'dev-policy', options: { id: 'dev-policy', name: 'dsh-dev-policy' } } },
+      get: (name: string) => services[name],
+    }
+
+    const dispose = registerSettingsRoutes({ ctx, runtime, version: '0.5.0', logger })
+    assert.equal(typeof handler, 'function')
+
+    const request: any = Readable.from([Buffer.from(JSON.stringify({
+      auditRetentionDays: 7,
+      shellTools: 'restrict',
+      trustedRoots: ['E:/trusted'],
+      profileTimeoutMs: 90000,
+      preferOfflineDependencies: true,
+      paths: {
+        build: '${WORKSPACE}/.dsh-work/build2',
+        cache: '${WORKSPACE}/.dsh-work/cache2',
+        temp: '${WORKSPACE}/.dsh-work/tmp2',
+        config: '${WORKSPACE}/.dsh-work/config2',
+        venv: '${WORKSPACE}/.dsh-work/venv2',
+      },
+      reviewEnabled: true,
+      reviewMode: 'ask-user',
+      reviewProvider: 'deepseek',
+      reviewModel: 'deepseek-chat',
+      reviewTimeoutMs: 30000,
+      reviewOperations: ['git-write'],
+    }))])
+    request.url = SETTINGS_ROUTE_PREFIX + '/settings'
+    request.method = 'POST'
+    const response: any = {
+      headersSent: false,
+      writableEnded: false,
+      statusCode: 0,
+      body: '',
+    }
+    response.writeHead = (status: number): void => { response.statusCode = status }
+    response.end = (text: string): void => {
+      response.body = text
+      response.writableEnded = true
+    }
+
+    await handler!(request, response)
+
+    assert.equal(response.statusCode, 200)
+    const body = JSON.parse(response.body)
+    assert.equal(body.ok, true)
+    assert.equal(body.state.auditRetentionDays, 7, '响应必须反映刚写入的审计保留天数')
+    assert.equal(body.state.shellTools, 'restrict', '响应必须反映刚写入的 shellTools')
+    assert.deepEqual(body.state.trustedRoots, ['E:/trusted'])
+    assert.equal(body.state.profileTimeoutMs, 90000)
+    assert.equal(body.state.preferOfflineDependencies, true)
+    assert.equal(body.state.pathTemplates.build, '${WORKSPACE}/.dsh-work/build2')
+    assert.equal(body.state.directories.build.endsWith('.dsh-work\\build2'), true)
+    assert.equal(body.state.review.enabled, true)
+    assert.equal(body.state.review.mode, 'ask-user')
+    assert.equal(body.state.review.provider, 'deepseek')
+    assert.equal(body.state.review.model, 'deepseek-chat')
+    assert.equal(body.state.review.timeoutMs, 30000)
+    assert.deepEqual(body.state.review.operations, ['git-write'])
+
+    assert.equal(committedRow.profiles['windows-dev'].shellTools, 'restrict')
+    assert.equal(committedRow.audit.retentionDays, 7)
+    assert.equal(committedRow.profiles['windows-dev'].timeoutMs, 90000)
+    assert.equal(committedRow.review.enabled, true)
+    dispose()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 /* ------------------------------------------------------------------ */
@@ -681,10 +887,17 @@ test('模型目录：没有 ctx.llm 或读取超时都退回不可用/报错', a
     listProviders: () => [{ id: 'slow', name: 'Slow' }],
     listModels: () => new Promise(() => {}),
   }
-  const timedOut = await buildModelCatalog(
-    { ctx: fakeCtx({ llm: hanging }), runtime: fakeRuntime(), version: '0.5.0', logger },
-    { timeoutMs: 10 },
-  )
-  assert.equal(timedOut.providers[0].models.length, 0)
-  assert.match(String(timedOut.providers[0].error), /超时/)
+  // 超时计时器在实现里是 unref 的；测试期间保留一个 ref 句柄，避免事件循环在
+  // 没有其它任务时提前结束，把这个等待超时的用例判成 cancelledByParent。
+  const keepAlive = setTimeout(() => {}, 1000)
+  try {
+    const timedOut = await buildModelCatalog(
+      { ctx: fakeCtx({ llm: hanging }), runtime: fakeRuntime(), version: '0.5.0', logger },
+      { timeoutMs: 10 },
+    )
+    assert.equal(timedOut.providers[0].models.length, 0)
+    assert.match(String(timedOut.providers[0].error), /超时/)
+  } finally {
+    clearTimeout(keepAlive)
+  }
 })

@@ -229,6 +229,17 @@ export function createRuntime(options: RuntimeOptions) {
   }
 
   /**
+   * 用一份给定的插件行配置重新加载生效策略。
+   *
+   * 设置保存会触发宿主重新挂载本插件；在重挂载完成之前，本运行时仍然持有旧的
+   * `rowConfig`。保存响应需要展示刚写入的值，因此必须显式传入新的行配置重新计算，
+   * 不能复用 {@link configFor}。
+   */
+  function configForRow(nextRowConfig: Record<string, unknown>, workspaceRoot: string): LoadedPolicy {
+    return loadPolicyConfig({ workspaceRoot: workspaceRoot ?? '', dshHome, userProfile, rowConfig: nextRowConfig })
+  }
+
+  /**
    * 取一份宿主服务清单；每次调用都重新读，避免持有可能已经释放的服务。
    */
   function services(): Record<string, any> {
@@ -1049,6 +1060,8 @@ export function createRuntime(options: RuntimeOptions) {
   return {
     config: (workspaceRoot: string) => configFor(workspaceRoot).config,
     configFor,
+    /** 用给定的行配置重新加载；设置保存后的响应使用，避免读到旧快照。 */
+    configForRow,
     workspaceFor,
     identityFor,
     callContextFor,
