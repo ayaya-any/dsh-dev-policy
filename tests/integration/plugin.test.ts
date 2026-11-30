@@ -372,6 +372,7 @@ test('[regression] write forms in known tools cannot be auto-allowed', () => {
   }
   for (const command of [
     'cmake -P evil.cmake',
+    'cmake -S . -B build -P evil.cmake',
     'npm config set registry https://example.com',
     'npm config delete registry',
   ]) {

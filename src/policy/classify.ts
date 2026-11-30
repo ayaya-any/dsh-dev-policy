@@ -604,6 +604,17 @@ function classifyNpm({ args }: AdapterInput): AdapterOutcome {
 
 /** 分析 `cmake`：构建、安装、配置三种用法分开归类。 */
 function classifyCmake({ args }: AdapterInput): AdapterOutcome {
+  // `-P` 是脚本执行模式，优先于构建/配置参数；否则 `-S ... -B ... -P evil.cmake`
+  // 会先命中 configure 分支，把脚本执行当成普通构建。
+  if (hasFlag(args, ['-P'])) {
+    // `cmake -P script.cmake` 会执行任意 CMake 脚本（`execute_process` 可启动进程），
+    // 不能当成只读的 Git 操作放行。
+    return result({
+      subcommand: null,
+      operations: [OPERATION.SCRIPT_EXEC],
+      warnings: ['`cmake -P` 会执行脚本，属于任意脚本执行入口。'],
+    })
+  }
   if (hasFlag(args, ['--build'])) {
     return result({ subcommand: 'build', operations: [OPERATION.BUILD], targets: optionValues(args, ['--build']) })
   }
@@ -613,15 +624,6 @@ function classifyCmake({ args }: AdapterInput): AdapterOutcome {
   if (hasFlag(args, ['-S', '--source', '-B', '--build-dir']) || hasFlag(args, ['-G'])) {
     const targets = [...optionValues(args, ['-B', '--build-dir'])]
     return result({ subcommand: 'configure', operations: [OPERATION.BUILD], targets })
-  }
-  if (hasFlag(args, ['-P'])) {
-    // `cmake -P script.cmake` 会执行任意 CMake 脚本（`execute_process` 可启动进程），
-    // 不能当成只读的 Git 操作放行。
-    return result({
-      subcommand: null,
-      operations: [OPERATION.SCRIPT_EXEC],
-      warnings: ['`cmake -P` 会执行脚本，属于任意脚本执行入口。'],
-    })
   }
   if (hasFlag(args, ['--help', '--version', '-h'])) {
     return result({ subcommand: null, operations: [OPERATION.TOOL_INFO] })
