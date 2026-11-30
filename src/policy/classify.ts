@@ -224,8 +224,18 @@ export function analyseExecCommand(command: string, options: AnalyseOptions): An
     executable: units[0]?.executable ?? null,
     subcommand: units[0]?.subcommand ?? null,
   })
-  return { ...analysis, executables: parsed.statements.map((statement) =>
-    resolveExecutableIdentity(statement.program ?? '', options.trustedToolRoots, options.workspaceRoot)) }
+  return { ...analysis, executables: parsed.statements.map((statement) => {
+    const identity = resolveExecutableIdentity(statement.program ?? '', options.trustedToolRoots, options.workspaceRoot)
+    // 宿主 shell 使用 -NoProfile -NonInteractive；单个静态内置命令没有被函数或
+    // 别名覆盖的入口。若 PATH 中真的存在同名原生文件，保留真实身份判定。
+    if (identity.path === null
+        && parsed.dynamic !== true
+        && parsed.invokesShell !== true
+        && isPowerShellBuiltInProgram(statement.program)) {
+      return { ...identity, trusted: true }
+    }
+    return identity
+  }) }
 }
 
 /**
@@ -331,6 +341,104 @@ function baseUnit(values: Partial<Unit> = {}): Unit {
 /* 命令适配器                                                         */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* PowerShell 只读内置命令                                             */
+/* ------------------------------------------------------------------ */
+
+/** 读取文件内容或元数据的 PowerShell 内置命令/别名。 */
+const POWERSHELL_READ_PROGRAMS: ReadonlySet<string> = new Set([
+  'get-content', 'gc', 'cat', 'type',
+  'get-item', 'gi',
+  'get-itemproperty', 'gp',
+  'test-path',
+  'resolve-path',
+])
+
+/** 搜索文件内容或目录的 PowerShell 内置命令/别名。 */
+const POWERSHELL_SEARCH_PROGRAMS: ReadonlySet<string> = new Set([
+  'select-string', 'sls',
+  'get-childitem', 'gci', 'ls', 'dir',
+])
+
+/** 判断程序名是否是受支持的 PowerShell 只读内置命令或别名。 */
+export function isPowerShellBuiltInProgram(program: string | null | undefined): boolean {
+  if (typeof program !== 'string') return false
+  const name = program.trim().toLowerCase()
+  return POWERSHELL_READ_PROGRAMS.has(name) || POWERSHELL_SEARCH_PROGRAMS.has(name)
+}
+
+/**
+ * 选项名（小写）到“该选项会吃掉下一个词”的映射。
+ * 只用于不把选项值误当成路径；未知选项按开关处理。
+ */
+const POWERSHELL_VALUE_OPTIONS: ReadonlySet<string> = new Set([
+  '-path', '-literalpath', '-filter', '-include', '-exclude', '-pattern',
+  '-encoding', '-delimiter', '-totalcount', '-tail', '-readcount', '-context',
+  '-inputobject', '-attributes', '-depth', '-stream',
+  '-erroraction', '-errorvariable', '-warningaction', '-warningvariable',
+  '-informationaction', '-informationvariable', '-outvariable', '-outbuffer',
+  '-credential', '-certificate', '-pipelinevariable',
+  '-ea', '-ev', '-wa', '-wv', '-infa', '-iv', '-psvariable',
+])
+
+/** 该参数是否是 PowerShell Provider 路径（注册表、证书、环境变量等）。 */
+function isPowerShellProviderPath(value: string): boolean {
+  const text = value.trim()
+  if (/^[A-Za-z][A-Za-z0-9]*::/.test(text)) return true
+  const match = /^([A-Za-z][A-Za-z0-9]*):/.exec(text)
+  // 盘符是单字母；`HKLM:` / `Env:` / `Cert:` 这类长度大于 1 的前缀是 Provider。
+  return match !== null && match[1].length > 1
+}
+
+/** 取出不属于选项或选项值的裸参数。 */
+function powershellPositionals(args: string[]): string[] {
+  const values: string[] = []
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]
+    if (isOption(arg)) {
+      const [flag, inline] = arg.split('=', 2)
+      if (inline === undefined && POWERSHELL_VALUE_OPTIONS.has(flag.toLowerCase())) index += 1
+      continue
+    }
+    values.push(arg)
+  }
+  return values
+}
+
+/**
+ * 分类一个只读 PowerShell 内置命令。
+ *
+ * 只接受文件系统 Provider；注册表、证书、环境变量等 Provider 路径仍然落到
+ * unknown，避免把 `Get-ItemProperty HKLM:` 之类的调用自动放行。
+ */
+function classifyPowerShell({ program, args }: AdapterInput): AdapterOutcome {
+  const name = program.toLowerCase()
+  const search = POWERSHELL_SEARCH_PROGRAMS.has(name)
+  if (args.some((arg) => isPowerShellProviderPath(String(arg)))) {
+    return result({
+      subcommand: null,
+      operations: [OPERATION.UNKNOWN],
+      targets: [],
+      warnings: ['PowerShell Provider 路径不在文件系统只读适配器范围内。'],
+    })
+  }
+  const dynamic = (value: string): boolean => /[$`]/.test(value)
+  const targets: string[] = optionValues(args, ['-Path', '-LiteralPath']).filter((value) => !dynamic(value))
+  const positionals = powershellPositionals(args).filter((value) => !dynamic(value))
+  if (name === 'select-string' || name === 'sls') {
+    // `Select-String <pattern> <path>` 的第一个裸参数是模式；`-Pattern` 已给出时
+    // 所有裸参数都是路径。
+    const hasPattern = args.some((arg) => /^-pattern(?:=|$)/i.test(arg))
+    if (!hasPattern) positionals.shift()
+  }
+  targets.push(...positionals)
+  return result({
+    subcommand: null,
+    operations: [search ? OPERATION.FS_SEARCH : OPERATION.FS_READ],
+    targets,
+  })
+}
+
 /** 适配器表：程序名到适配器的映射，认不出的程序会落到未知操作。 */
 const ADAPTER_TABLE: Record<string, AdapterFn> = {
   git: classifyGit,
@@ -358,6 +466,22 @@ const ADAPTER_TABLE: Record<string, AdapterFn> = {
   winget: classifyGlobalInstaller,
   choco: classifyGlobalInstaller,
   scoop: classifyGlobalInstaller,
+  'get-content': classifyPowerShell,
+  gc: classifyPowerShell,
+  cat: classifyPowerShell,
+  type: classifyPowerShell,
+  'get-item': classifyPowerShell,
+  gi: classifyPowerShell,
+  'get-itemproperty': classifyPowerShell,
+  gp: classifyPowerShell,
+  'test-path': classifyPowerShell,
+  'resolve-path': classifyPowerShell,
+  'select-string': classifyPowerShell,
+  sls: classifyPowerShell,
+  'get-childitem': classifyPowerShell,
+  gci: classifyPowerShell,
+  ls: classifyPowerShell,
+  dir: classifyPowerShell,
 }
 
 /** 冻结后的适配器表，运行期依然是普通对象。 */

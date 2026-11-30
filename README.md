@@ -24,7 +24,7 @@
 | Node | `>=24.9.0`（宿主运行时 24.21.0） |
 | 沙箱 | 默认 `workspace-write`，Windows ACL 后端 |
 | shell 执行器 | `@deepseek-ai/dsh-pwsh-sandbox`（受约束的 PowerShell） |
-| 测试 | 259 个用例（9 个文件：单元 + 集成）在 Node 24.22.3 全部通过，包含真实 Windows Junction。Host 和 Client 严格模式构建通过 |
+| 测试 | 260 个用例（9 个文件：单元 + 集成）在 Node 24.22.3 全部通过，包含真实 Windows Junction。Host 和 Client 严格模式构建通过 |
 | Desktop 实机 | 三个审批按钮、两个设置入口、DeepSeek V4.1 Flash 的批准与拒绝、Provider 故障回落均已验证。见[实机记录](docs/auto-approval-design.md#第四阶段实机验收记录) |
 
 本插件依据的宿主契约记录在 [`docs/research/`](docs/research)：工具链路、shell 执行与沙箱、系统
@@ -331,6 +331,20 @@ tools:
 默认不能自动放行；复合命令只有在每一段都命中本预设 allow、无重定向/变量/联网/未知段且未命中规则时，
 才会以 `compound-allow` 放行。持久终端与普通原始 shell 一样纳入审批。
 
+### PowerShell 只读内置命令
+
+宿主 shell 使用 `-NoProfile -NonInteractive`，因此下列内置命令在单条静态命令中不会被函数/
+别名覆盖，可以直接归类为文件读取或搜索：
+
+- 读取：`Get-Content` / `gc` / `cat` / `type`、`Get-Item` / `gi`、`Get-ItemProperty` / `gp`、
+  `Test-Path`、`Resolve-Path`；
+- 搜索：`Select-String` / `sls`、`Get-ChildItem` / `gci` / `ls` / `dir`。
+
+它们会提取 `-Path` / `-LiteralPath`、位置参数并进入 `fs-read` / `fs-search`；工作区外读取沿用
+`windows-dev` 的允许语义，凭据/受保护路径仍然硬拒绝。注册表、证书、环境变量等 Provider 路径
+（`HKLM:`、`Cert:`、`Env:` 等）仍然落到 `unknown`，变量和子表达式仍然是动态命令。若 PATH 中
+真的存在同名原生文件，程序身份按真实文件判定，不会因为名字相同就信任。
+
 ### 三个预设
 
 | 操作 | `windows-dev` | `windows-strict` | `windows-build` |
@@ -467,8 +481,8 @@ ID、原因码与所依据的事实——但不会运行任何东西。`validate
 - **仅面向 Windows。** 路径处理、受保护路径表与沙箱假设都针对 Windows。
 - **保守的分析器。** 打包的宿主无法在每次工具调用时运行 PowerShell AST 解析器，因此
   `src/parser/powershell.ts` 是一个刻意保守的静态分析器。它无法证明的写法——变量、子表达式、
-  脚本块、管道、重定向、命令串联、调用运算符、`Invoke-Expression`、再入 `cmd`/`pwsh`、`--%`
-  ——都会被报告为无法分析，永远不会自动放行。
+  脚本块、重定向、命令串联、调用运算符、`Invoke-Expression`、再入 `cmd`/`pwsh`、`--%`
+  ——都不会被自动放行；只有每一段都明确 allow 的安全复合命令例外（见“安全复合命令”）。
 - **原始 shell 工具不会被替换。** `windows-dev` 与 `windows-build` 把原始 shell 调用升级为审批；
   只有 `windows-strict` 会隐藏它们（`profiles.windows-strict.shellTools: restrict`），而且是在
   创建 agent 时按 agent 施加。

@@ -761,6 +761,29 @@ test('[regression] dev_exec binds a verified PATH executable to its absolute pat
   }
 })
 
+test('PowerShell read-only builtins are classified as file reads/searches and auto-allowed', () => {
+  for (const command of [
+    "Select-String -Path 'C:\\Tools\\outside\\CMakeCache.txt' -Pattern '^(QT_ROOT):'",
+    "Get-Content -Path 'C:\\Tools\\outside\\CMakeCache.txt'",
+    "Get-Content -Encoding UTF8 'C:\\Tools\\outside\\CMakeCache.txt'",
+    "Get-ChildItem -Path 'C:\\Tools\\outside' -Filter '*.txt'",
+    "Get-Content 'file.txt' | Select-String 'x'",
+  ]) {
+    const analysis = analyseExecCommand(command, { workspaceRoot: WORKSPACE })
+    const result = evaluate({ call: callContext(), analysis, config: loaded.config })
+    assert.equal(result.decision, 'allow', command)
+    assert.ok(analysis.operations.some((operation) => operation === 'fs-read' || operation === 'fs-search'), command)
+    assert.ok(analysis.executables?.every((identity) => identity.trusted), command)
+  }
+
+  const provider = decideCommand("Get-ItemProperty -Path 'HKLM:\\Software\\Example'")
+  assert.equal(provider.decision, 'ask')
+
+  const credential = decideCommand(`Select-String -Path "${join(USER_PROFILE, '.ssh', 'id_rsa')}" -Pattern x`)
+  assert.equal(credential.decision, 'deny')
+  assert.equal(credential.reason, 'deny-credentials')
+})
+
 test('git read-only commands are allowed by the default preset', () => {
   for (const command of ['git status', 'git diff --cached', 'git log --oneline -5', 'git rev-parse HEAD', 'git branch --list']) {
     assert.equal(decideCommand(command).decision, 'allow', `${command} 应当被放行`)
