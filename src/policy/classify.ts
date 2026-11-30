@@ -380,7 +380,6 @@ function classifyGit({ args, options }: AdapterInput): AdapterOutcome {
     case 'status':
     case 'log':
     case 'show':
-    case 'diff':
     case 'rev-parse':
     case 'ls-files':
     case 'describe':
@@ -392,6 +391,16 @@ function classifyGit({ args, options }: AdapterInput): AdapterOutcome {
     case 'help':
     case 'version':
       return result({ subcommand, operations: [OPERATION.GIT_READ] })
+
+    case 'diff': {
+      // `git diff --no-index <fileA> <fileB>` 会把任意文件内容当作文本差异输出；
+      // 必须把文件参数纳入 targets，否则凭据路径读取会绕过硬边界。
+      return result({
+        subcommand,
+        operations: [OPERATION.GIT_READ],
+        targets: rest.filter((arg) => !isOption(arg)),
+      })
+    }
 
     case 'branch':
     case 'tag': {
@@ -425,13 +434,16 @@ function classifyGit({ args, options }: AdapterInput): AdapterOutcome {
     case 'mv':
     case 'restore':
     case 'stash':
-    case 'submodule':
     case 'worktree':
     case 'notes':
     case 'gc':
     case 'prune':
     case 'filter-branch':
       return result({ subcommand, operations: [OPERATION.GIT_WRITE] })
+
+    case 'submodule':
+      // 子模块更新通常会访问网络并写入工作区；按远程写处理，让 build 预设拒绝。
+      return result({ subcommand, operations: [OPERATION.GIT_REMOTE_WRITE], requiresNetwork: true })
 
     case 'reset': {
       if (hasFlag(args, ['--hard'])) return result({ subcommand, operations: [OPERATION.GIT_HARD_RESET] })
@@ -518,21 +530,26 @@ function classifyGitAdd(subcommand: string, files: string[], options: ScopedOpti
 function classifyGitConfig(subcommand: string, args: string[], positionals: string[]): AdapterOutcome {
   const scope = hasFlag(args, ['--global', '--system'])
   const reading = hasFlag(args, ['--get', '--get-all', '--get-regexp', '-l', '--list'])
+  // `git config --file <path>` / `-f <path>` 会读取任意配置文件。
+  const fileTargets = optionValues(args, ['--file', '-f'])
   // 这些写法都会写 `.git/config`；`positionals.length <= 1` 不能作为只读判据，
   // 因为 `git config --unset key` / `--remove-section section` 也只有一个位置参数。
   const writing = hasFlag(args, [
     '--unset', '--unset-all', '--add', '--replace-all',
     '--rename-section', '--remove-section', '--edit', '-e',
   ])
-  if (scope) return result({ subcommand: 'config', operations: [OPERATION.GIT_GLOBAL_CONFIG] })
-  if (writing) return result({ subcommand: 'config', operations: [OPERATION.GIT_WRITE] })
-  if (reading || positionals.length <= 1) return result({ subcommand: 'config', operations: [OPERATION.GIT_READ] })
-  return result({ subcommand: 'config', operations: [OPERATION.GIT_WRITE] })
+  if (scope) return result({ subcommand: 'config', operations: [OPERATION.GIT_GLOBAL_CONFIG], targets: fileTargets })
+  if (writing) return result({ subcommand: 'config', operations: [OPERATION.GIT_WRITE], targets: fileTargets })
+  if (reading || positionals.length <= 1) {
+    return result({ subcommand: 'config', operations: [OPERATION.GIT_READ], targets: fileTargets })
+  }
+  return result({ subcommand: 'config', operations: [OPERATION.GIT_WRITE], targets: fileTargets })
 }
 
 /** 分析 `cargo` 子命令。 */
 function classifyCargo({ args }: AdapterInput): AdapterOutcome {
   const subcommand = (args.find((arg) => !isOption(arg)) ?? '').toLowerCase()
+  const targets = optionValues(args, ['--manifest-path', '--target-dir'])
   switch (subcommand) {
     case 'check':
     case 'build':
@@ -544,6 +561,7 @@ function classifyCargo({ args }: AdapterInput): AdapterOutcome {
       return result({
         subcommand,
         operations: [subcommand === 'test' ? OPERATION.TEST : OPERATION.BUILD],
+        targets,
         requiresNetwork: false,
       })
     case 'install':
@@ -562,9 +580,16 @@ function classifyCargo({ args }: AdapterInput): AdapterOutcome {
   }
 }
 
-/** 分析 `rustc`：只产出构建，`-o`/`--out-dir` 指向的目标交给沙箱判断。 */
+/** 分析 `rustc`：只产出构建，`-o`/`--out-dir` 与源文件都交给沙箱判断。 */
 function classifyRustc({ args }: AdapterInput): AdapterOutcome {
-  return result({ subcommand: null, operations: [OPERATION.BUILD], targets: optionValues(args, ['-o', '--out-dir']) })
+  return result({
+    subcommand: null,
+    operations: [OPERATION.BUILD],
+    targets: [
+      ...optionValues(args, ['-o', '--out-dir']),
+      ...args.filter((arg) => !isOption(arg)),
+    ],
+  })
 }
 
 /**
@@ -603,11 +628,13 @@ function classifyNpm({ args }: AdapterInput): AdapterOutcome {
       return result({ subcommand, operations: [OPERATION.GIT_REMOTE_WRITE], requiresNetwork: true })
     case 'list':
     case 'ls':
-    case 'outdated':
-    case 'view':
     case 'why':
     case 'get':
       return result({ subcommand, operations: [OPERATION.GIT_READ] })
+    case 'view':
+    case 'outdated':
+      // 这两个子命令会查询注册表；不能因为内部操作用 git-read 表示就直接放行。
+      return result({ subcommand, operations: [OPERATION.GIT_READ], requiresNetwork: true })
     case 'config': {
       // `npm config get/list` 只读；`set/delete/edit` 会改写 `.npmrc`（默认是用户级
       // 配置文件，在工作区之外），不能和读取共用同一个放行分支。
@@ -669,15 +696,17 @@ function classifyMsbuild({ args }: AdapterInput): AdapterOutcome {
 /** 分析 `dotnet` 子命令。 */
 function classifyDotnet({ args }: AdapterInput): AdapterOutcome {
   const subcommand = (args.find((arg) => !isOption(arg)) ?? '').toLowerCase()
+  const positionals = args.filter((arg) => !isOption(arg))
+  const targets = [...positionals.slice(1), ...optionValues(args, ['--project'])]
   switch (subcommand) {
     case 'build':
     case 'msbuild':
     case 'publish':
     case 'pack':
     case 'run':
-      return result({ subcommand, operations: [OPERATION.BUILD] })
+      return result({ subcommand, operations: [OPERATION.BUILD], targets })
     case 'test':
-      return result({ subcommand, operations: [OPERATION.TEST] })
+      return result({ subcommand, operations: [OPERATION.TEST], targets })
     case 'restore':
       return result({ subcommand, operations: [OPERATION.DEPENDENCY_RESTORE], requiresNetwork: true })
     case 'add':
@@ -845,6 +874,14 @@ export function analyseFsCall(toolName: string, args: Record<string, unknown>, o
     // 没有显式根目录的搜索同样会读取工作区。
     const searchRoot = firstString(args, ['cwd', 'root', 'base'])
     if (searchRoot) rawTargets.push(searchRoot)
+  }
+
+  // 补丁可以列出极多目标；限制同步物理路径检查的数量，超限按不可完整分析处理。
+  const MAX_PATCH_TARGETS = 64
+  if (rawTargets.length > MAX_PATCH_TARGETS) {
+    rawTargets.splice(MAX_PATCH_TARGETS)
+    parseOk = false
+    warnings.push(`补丁目标超过 ${MAX_PATCH_TARGETS} 个，仅检查前 ${MAX_PATCH_TARGETS} 个。`)
   }
 
   const resolved = resolveTargets(dedupe(rawTargets), options)

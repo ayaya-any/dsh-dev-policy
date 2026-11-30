@@ -94,6 +94,8 @@ type ShellToolsMode = 'ask' | 'restrict'
 interface SettingsState {
   ok: true
   version: string
+  /** 设置页用于目录解析与诊断的工作区（优先取活跃会话）。 */
+  workspaceRoot: string
   policyActive: boolean
   profile: string
   profiles: string[]
@@ -361,6 +363,7 @@ export function buildSettingsState(
   const state: Record<string, any> = {
     ok: true,
     version: typeof deps.version === 'string' ? deps.version : '',
+    workspaceRoot,
     policyActive: detectPolicyActive(deps.ctx),
     profile,
     profiles: [...PRESETS],
@@ -383,7 +386,7 @@ export function buildSettingsState(
     auditDirectory: typeof deps.runtime?.auditDirectory === 'string' ? deps.runtime.auditDirectory : '',
     writable: detectWritable(deps.ctx),
     overridden: readOverriddenFields(configPath, deps.logger, profile),
-    errors: options.rowConfig === undefined ? readConfigErrors(deps.runtime) : effective.errors,
+    errors: options.rowConfig === undefined ? readConfigErrors(deps.runtime, workspaceRoot) : effective.errors,
     directories,
     pathTemplates: readPathTemplates(profileConfig, directories),
     rules: Array.isArray(config.rules) ? config.rules.length : 0,
@@ -1426,9 +1429,9 @@ function readAuditEnabled(config: Record<string, any>): boolean {
 /**
  * 逐层校验的诊断；只保留 `{ path, message }`，失败时返回空数组。
  */
-function readConfigErrors(runtime: any): SettingsConfigError[] {
+function readConfigErrors(runtime: any, workspaceRoot: string): SettingsConfigError[] {
   try {
-    const validation = runtime?.validateConfiguration?.(undefined)
+    const validation = runtime?.validateConfiguration?.(undefined, workspaceRoot)
     return projectConfigErrors(validation?.errors)
   } catch {
     return []

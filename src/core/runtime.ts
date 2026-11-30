@@ -644,6 +644,9 @@ export function createRuntime(options: RuntimeOptions) {
       return { code: 'DEV_POLICY_REVIEW_DISABLED', reason: 'AI 复核已被停用，该调用需要重新审批。' }
     }
     const session = exec?.agent?.session
+    if (!sessionSelected(session)) {
+      return { code: 'DEV_POLICY_REVIEW_STALE_SELECTION', reason: '会话已不再选中「开发策略审查」，该调用需要重新审批。' }
+    }
     const currentWorkspace = workspaceForSession(session)
     if (currentWorkspace !== null && currentWorkspace !== workspaceRoot) {
       return { code: 'DEV_POLICY_REVIEW_STALE_WORKSPACE', reason: '会话工作区发生了变化，该调用需要重新审批。' }
@@ -675,6 +678,7 @@ export function createRuntime(options: RuntimeOptions) {
       model: view.model,
       timeoutMs: view.timeoutMs,
       operations: [...view.operations],
+      onDeny: view.onDeny,
       reviewableActions: REVIEWABLE_ACTIONS.map((entry) => `${entry.executable} ${entry.subcommands.join('/')}`),
       promptVersion: REVIEW_PROMPT_VERSION,
       pending: reviewRegistry.pendingCount(),
@@ -989,8 +993,10 @@ export function createRuntime(options: RuntimeOptions) {
   /**
    * 校验当前生效的配置，并逐项检查配置目录。
    */
-  function validateConfiguration(exec: any): Record<string, any> {
-    const workspaceRoot = resolveStatusWorkspace(exec)
+  function validateConfiguration(exec: any, workspaceRootOverride?: string): Record<string, any> {
+    const workspaceRoot = typeof workspaceRootOverride === 'string' && workspaceRootOverride !== ''
+      ? workspaceRootOverride
+      : resolveStatusWorkspace(exec)
     const loaded = configFor(workspaceRoot)
     const profileConfig = loaded.config?.profiles?.[loaded.config?.profile] ?? {}
     const dirs = resolveWorkspaceDirs(profileConfig, {
@@ -1122,7 +1128,7 @@ export function createRuntime(options: RuntimeOptions) {
     management: {
       statusFor: (exec: any) => statusFor(exec),
       explainCommand: (command: string, workspaceRoot: string) => explainCommand(command, workspaceRoot),
-      validateConfiguration: (exec?: any) => validateConfiguration(exec),
+      validateConfiguration: (exec?: any, workspaceRoot?: string) => validateConfiguration(exec, workspaceRoot),
       isPolicyActive: (exec: any) => isPolicyActive(exec),
     },
     devExec: {

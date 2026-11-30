@@ -304,6 +304,11 @@ async function runDevExec(runtime: DevExecRuntime, args: DevExecArgs, exec: any)
   }
 
   decision = runtime.decide(exec, analysis)
+  // 快照记录的是审批时的决策。执行前重新分析后如果从 allow 变成 ask/deny
+  // （例如 `git add` 的目标从文件变成目录），必须中止而不是未经批准继续执行。
+  if (snapshot.decision === DECISION.ALLOW && decision.decision !== DECISION.ALLOW) {
+    throw fail('dev_exec 已拒绝：执行前重新评估后，该调用不再满足自动允许条件。', 'DEV_EXEC_STALE_DECISION')
+  }
   if (decision.decision === DECISION.DENY) {
     runtime.audit.record({
       ...auditIdentity(identity, profile),

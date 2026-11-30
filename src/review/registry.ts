@@ -61,6 +61,12 @@ export interface ReviewSettlementInput {
    * 被静默自动拒绝。
    */
   recordDenial?: boolean
+  /**
+   * 是否把这次拒绝计入本回合的连续拒绝/窗口预算。
+   *
+   * 默认 `true`；人工允许一次覆盖模型拒绝时传 `false`，避免覆盖几次后预算被耗尽。
+   */
+  countAsDenial?: boolean
 }
 
 /** 复核注册表。 */
@@ -71,6 +77,13 @@ export interface ReviewRegistry {
   take: (identity: ReviewRequestIdentity) => ReviewRecord | null
   /** 结算一次复核，并更新统计与拒绝预算。 */
   settle: (record: ReviewRecord, input: ReviewSettlementInput) => ReviewSettlement
+  /**
+   * 只登记一条可见的待结算结论，不写统计、预算或审计。
+   *
+   * 用于 `onDeny: ask-user`：审批卡片需要在人工作答前就看到模型拒绝结论；人工作答
+   * 后再由 `settle` 写最终审计与计数。
+   */
+  preview: (record: ReviewRecord, input: ReviewSettlementInput) => ReviewSettlement
   /** 读一次调用的复核结论。 */
   settlementFor: (key: string) => ReviewSettlement | null
   /** 丢弃一条待审记录（调用结束时）。 */
@@ -236,8 +249,8 @@ export function createReviewRegistry(options: ReviewRegistryOptions = {}): Revie
     return found
   }
 
-  function settle(entry: ReviewRecord, input: ReviewSettlementInput): ReviewSettlement {
-    const settlement: ReviewSettlement = {
+  function makeSettlement(input: ReviewSettlementInput): ReviewSettlement {
+    return {
       outcome: input.outcome,
       decision: input.decision,
       reasonCode: input.reasonCode,
@@ -247,47 +260,76 @@ export function createReviewRegistry(options: ReviewRegistryOptions = {}): Revie
       durationMs: Math.max(0, Math.round(input.durationMs)),
       at: new Date(clock.now()).toISOString(),
     }
+  }
+
+  function rememberSettlement(entry: ReviewRecord, settlement: ReviewSettlement): void {
     settlements.delete(entry.key)
     settlements.set(entry.key, settlement)
     trim(settlements, limit)
-    last = settlement
-    lastBudget = { sessionId: entry.sessionId, exhausted: false }
+  }
 
-    const budget = budgetOf(entry.sessionId, entry.turn)
-    switch (input.outcome) {
-      case 'approved':
-        counters.reviews += 1
-        counters.approved += 1
-        budget.consecutiveDenials = 0
-        budget.window.push(false)
-        break
-      case 'denied':
-        counters.reviews += 1
-        counters.denied += 1
-        budget.consecutiveDenials += 1
-        budget.window.push(true)
-        if (entry.fingerprint !== '' && input.recordDenial !== false) budget.denied.add(entry.fingerprint)
-        break
-      case 'human':
-        counters.reviews += 1
-        counters.human += 1
-        budget.consecutiveDenials = 0
-        budget.window.push(false)
-        break
-      case 'duplicate-denial':
-        counters.reused += 1
-        break
-      default:
-        counters.reviews += 1
-        counters.failures += 1
-        budget.consecutiveDenials = 0
-        budget.window.push(false)
-        break
+  function preview(entry: ReviewRecord, input: ReviewSettlementInput): ReviewSettlement {
+    const settlement = makeSettlement(input)
+    rememberSettlement(entry, settlement)
+    last = settlement
+    return settlement
+  }
+
+  function settle(entry: ReviewRecord, input: ReviewSettlementInput): ReviewSettlement {
+    const settlement = makeSettlement(input)
+    rememberSettlement(entry, settlement)
+    last = settlement
+
+    const existing = budgets.get(entry.sessionId)
+    // 迟到的旧回合结算不能重置当前回合的预算。只有新回合或同回合才更新。
+    const oldTurn = existing !== undefined
+      && existing.turn !== null
+      && entry.turn !== null
+      && entry.turn < existing.turn
+    const budget = oldTurn ? null : budgetOf(entry.sessionId, entry.turn)
+    lastBudget = { sessionId: entry.sessionId, exhausted: false }
+    if (budget !== null) {
+      switch (input.outcome) {
+        case 'approved':
+          counters.reviews += 1
+          counters.approved += 1
+          budget.consecutiveDenials = 0
+          budget.window.push(false)
+          break
+        case 'denied':
+          counters.reviews += 1
+          counters.denied += 1
+          if (input.countAsDenial === false) {
+            // 人工允许一次覆盖了模型拒绝：预算应视为一次通过，而不是拒绝。
+            budget.consecutiveDenials = 0
+            budget.window.push(false)
+          } else {
+            budget.consecutiveDenials += 1
+            budget.window.push(true)
+            if (entry.fingerprint !== '' && input.recordDenial !== false) budget.denied.add(entry.fingerprint)
+          }
+          break
+        case 'human':
+          counters.reviews += 1
+          counters.human += 1
+          budget.consecutiveDenials = 0
+          budget.window.push(false)
+          break
+        case 'duplicate-denial':
+          counters.reused += 1
+          break
+        default:
+          counters.reviews += 1
+          counters.failures += 1
+          budget.consecutiveDenials = 0
+          budget.window.push(false)
+          break
+      }
+      if (budget.window.length > REVIEW_BUDGET.windowSize) {
+        budget.window.splice(0, budget.window.length - REVIEW_BUDGET.windowSize)
+      }
+      lastBudget = { sessionId: entry.sessionId, exhausted: budgetExhaustedOf(budget) }
     }
-    if (budget.window.length > REVIEW_BUDGET.windowSize) {
-      budget.window.splice(0, budget.window.length - REVIEW_BUDGET.windowSize)
-    }
-    lastBudget = { sessionId: entry.sessionId, exhausted: budgetExhaustedOf(budget) }
     return settlement
   }
 
@@ -330,6 +372,7 @@ export function createReviewRegistry(options: ReviewRegistryOptions = {}): Revie
     record,
     take,
     settle,
+    preview,
     settlementFor: (key: string) => settlements.get(key) ?? null,
     forget: (key: string) => { pending.delete(key) },
     invalidate: (reason: string) => {

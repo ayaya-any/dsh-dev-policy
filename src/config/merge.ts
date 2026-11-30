@@ -281,18 +281,24 @@ function listContainsPath(list: unknown[], entry: string): boolean {
 function isWorkspaceContainedPath(candidate: string): boolean {
   const text = candidate.trim()
   if (text === '') return false
-  const marker = '\u0002WORKSPACE\u0002'
-  const hasMarker = /\$\{WORKSPACE\}/i.test(text)
-  let rest = text.replace(/\$\{WORKSPACE\}/gi, marker)
-  if (/\$\{[^}]+\}/.test(rest)) return false
-  if (hasMarker) {
-    rest = rest.split(marker).join('')
-  } else {
-    if (/^[a-zA-Z]:/.test(rest)) return false
-    if (/^[\\/]/.test(rest)) return false
-    if (/^~/.test(rest)) return false
+
+  const markerMatch = /\$\{WORKSPACE\}/i.exec(text)
+  if (markerMatch !== null) {
+    // `${WORKSPACE}` 必须位于开头，后面只能是相对路径；不允许 `C:/evil${WORKSPACE}`
+    // 这类把占位符嵌进绝对路径的写法。
+    if (markerMatch.index !== 0) return false
+    const rest = text.slice(markerMatch[0].length)
+    if (rest !== '' && !/^[\\/]/.test(rest)) return false
+    if (/\$\{[^}]+\}/.test(rest)) return false
+    const segments = rest.split(/[\\/]+/).filter((segment) => segment !== '')
+    return !segments.includes('..')
   }
-  const segments = rest.split(/[\\/]+/).filter((segment) => segment !== '')
+
+  if (/^[a-zA-Z]:/.test(text)) return false
+  if (/^[\\/]/.test(text)) return false
+  if (/^~/.test(text)) return false
+  if (/\$\{[^}]+\}/.test(text)) return false
+  const segments = text.split(/[\\/]+/).filter((segment) => segment !== '')
   return !segments.includes('..')
 }
 

@@ -24,7 +24,7 @@
 | Node | `>=24.9.0`（宿主运行时 24.21.0） |
 | 沙箱 | 默认 `workspace-write`，Windows ACL 后端 |
 | shell 执行器 | `@deepseek-ai/dsh-pwsh-sandbox`（受约束的 PowerShell） |
-| 测试 | 247 个用例（9 个文件：单元 + 集成）在 Node 24.22.3 全部通过，包含真实 Windows Junction。Host 和 Client 严格模式构建通过 |
+| 测试 | 251 个用例（9 个文件：单元 + 集成）在 Node 24.22.3 全部通过，包含真实 Windows Junction。Host 和 Client 严格模式构建通过 |
 | Desktop 实机 | 三个审批按钮、两个设置入口、DeepSeek V4.1 Flash 的批准与拒绝、Provider 故障回落均已验证。见[实机记录](docs/auto-approval-design.md#第四阶段实机验收记录) |
 
 本插件依据的宿主契约记录在 [`docs/research/`](docs/research)：工具链路、shell 执行与沙箱、系统
@@ -194,8 +194,8 @@ Host 侧的 HTTP 接口注册结果可以在 `dev_policy_status` 里查看：「
 子 Agent 会话不在首批范围内：它们的「用户消息」由父模型撰写，读不到用户原话，因此同样转人工。
 
 模型只返回 `{ decision, reasonCode, reason }` 三个字段：`decision` ∈ `approve|deny|human`，
-`reasonCode` 是 7 个受限值之一，`reason` ≤ 200 字符。代码块、前后说明、重复/多余键、
-决定与原因码不匹配、超长理由都算非法响应。
+`reasonCode` 是 7 个受限值之一，`reason` ≤ 400 字符（展示与审计截断到 200）。代码块、前后说明、
+重复/多余键、决定与原因码不匹配、超长理由都算非法响应。
 
 | 情形 | 结果 |
 | --- | --- |

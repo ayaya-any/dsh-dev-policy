@@ -474,6 +474,34 @@ test('模型拒绝且 onDeny: ask-user 时，人工允许一次可覆盖', async
   assert.equal(host.llmCalls.length, 2, '第二次仍需重新推理')
 })
 
+test('模型拒绝且 onDeny: ask-user 时，人工审批前卡片就能看到拒绝结论', async () => {
+  const host = createFakeHost({
+    llmText: '{"decision":"deny","reasonCode":"no-authorization","reason":"任务没有要求提交"}',
+  })
+  plugin.apply(host.ctx, rowConfig({ review: { onDeny: 'ask-user' } }))
+  const agent = agentStub()
+  const exec = execStub('c-override-preview', 'git commit -m "fix review"', agent)
+  await gate(host, exec)
+
+  const entry = host.listeners.get('approval/request')
+  assert.ok(entry)
+  let release!: (outcome: string) => void
+  const human = new Promise<string>((resolve) => { release = resolve })
+  const outcomePromise = entry.listener(
+    { agent, toolName: 'dev_exec', callId: exec.callId, signal: exec.signal },
+    () => human,
+  )
+
+  // 模型流是异步的；等它完成后，人工应答之前读卡片投影。
+  await new Promise<void>((resolve) => setTimeout(resolve, 50))
+  const context = await approvalContext(host, 'c-override-preview')
+  assert.equal(context.aiReview.status, 'denied', '人工应答前卡片应看到模型拒绝')
+  assert.equal(context.aiReview.decision, 'deny')
+
+  release('rejected')
+  assert.equal(await outcomePromise, 'rejected')
+})
+
 test('模型要求人工 → next()，并记录 human 结论', async () => {
   const host = createFakeHost({
     llmText: '{"decision":"human","reasonCode":"insufficient-evidence","reason":"任务摘录被截断"}',

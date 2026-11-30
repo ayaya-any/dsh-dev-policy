@@ -118,6 +118,9 @@ export function apply(ctx: any, config: Record<string, unknown> = {}): void {
       if (result.decision === DECISION.DENY) {
         auditDecision(runtime, exec, result, 'blocked-before-approval')
       }
+    } else if (result.decision === DECISION.DENY) {
+      // 文件工具没有执行快照；至少把策略拒绝本身写进审计，否则只有 host-error。
+      auditDecision(runtime, exec, result, 'blocked-before-approval')
     }
 
     if (result.decision === DECISION.DENY) {
@@ -258,6 +261,9 @@ export function apply(ctx: any, config: Record<string, unknown> = {}): void {
     const agent = payload?.agent
     if (!agent) return
     try {
+      // 未选中「开发策略审查」的会话不由本插件改造工具表；否则 strict 预设会
+      // 隐藏原始 shell，而 dev_exec 又因未选中而拒绝，导致该会话完全没有执行入口。
+      if (!runtime.isPolicyActive({ agent })) return
       const workspaceRoot = runtime.statusFor({ agent }).workspaceRoot
       const profileConfig = runtime.configFor(workspaceRoot).config?.profiles?.[runtime.configFor(workspaceRoot).config?.profile] ?? {}
       const mode = profileConfig.shellTools ?? runtime.configFor(workspaceRoot).config?.policy?.shellTools ?? 'ask'

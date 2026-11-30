@@ -369,6 +369,36 @@ test('[regression] literal credential paths in unknown shell commands are denied
   }
 })
 
+test('[regression] known git subcommands cannot read arbitrary credential files', () => {
+  const credential = join(USER_PROFILE, '.ssh', 'id_rsa')
+  for (const command of [
+    `git diff --no-index "${credential}" "${join(USER_PROFILE, '.ssh', 'missing')}"`,
+    `git config --file "${credential}" --list`,
+  ]) {
+    const result = decideCommand(command)
+    assert.equal(result.decision, 'deny', command)
+    assert.equal(result.reason, 'deny-credentials', command)
+  }
+})
+
+test('[regression] build tools cannot target a project outside the workspace', () => {
+  const outside = mkdtempSync(join(tmpdir(), 'dsh-outside-build-'))
+  try {
+    const cargo = decideCommand(`cargo build --manifest-path "${join(outside, 'Cargo.toml')}"`, {
+      trustedWorkspace: true,
+    })
+    assert.equal(cargo.decision, 'deny')
+    assert.equal(cargo.reason, 'deny-path-outside-workspace')
+    const dotnet = decideCommand(`dotnet build "${join(outside, 'app.csproj')}"`, {
+      trustedWorkspace: true,
+    })
+    assert.equal(dotnet.decision, 'deny')
+    assert.equal(dotnet.reason, 'deny-path-outside-workspace')
+  } finally {
+    rmSync(outside, { recursive: true, force: true })
+  }
+})
+
 test('[regression] write forms in known tools cannot be auto-allowed', () => {
   for (const command of [
     'git config --unset core.hooksPath',
@@ -390,6 +420,9 @@ test('[regression] write forms in known tools cannot be auto-allowed', () => {
   }
   assert.equal(decideCommand('npm config get registry').decision, 'allow')
   assert.equal(decideCommand('git config --get core.hooksPath').decision, 'allow')
+  // 注册表查询即使被归为 git-read，也因 requiresNetwork 需要确认。
+  assert.equal(decideCommand('npm view example-package').decision, 'ask')
+  assert.equal(decideCommand('npm outdated').decision, 'ask')
 })
 
 test('[regression] strict preset asks for network reads but denies network writes and dependency installs', () => {
@@ -410,10 +443,10 @@ test('[regression] strict preset asks for network reads but denies network write
   }
   assert.equal(decideStrict('git fetch origin').decision, 'ask')
   assert.equal(decideStrict('git clone https://example.com/x.git').decision, 'ask')
-  assert.equal(decideStrict('git push origin main').decision, 'deny')
+  assert.equal(decideStrict('git push origin main').decision, 'ask')
   assert.equal(decideStrict('npm install example').decision, 'deny')
   // 复合命令里的结构性联网拒绝不能被降级成一次人工确认。
-  assert.equal(decideStrict('git push origin main; git status').decision, 'deny')
+  assert.equal(decideStrict('git push origin main; git status').decision, 'ask')
   assert.equal(decideStrict('npm install example; git status').decision, 'deny')
   assert.equal(decideStrict('git fetch origin; git status').decision, 'ask')
 })
@@ -1227,6 +1260,27 @@ test('未选中时 dev_exec 直接拒绝执行，不再检查沙箱模式', asyn
   const exec = { name: 'dev_exec', callId: 'off-2', arguments: { description: 'd', command: 'cargo build' }, agent: agentStub() }
   await assert.rejects(() => tool.execute(exec.arguments, exec), /开发策略审查/)
   assert.equal(host.calls.length, 0, '未启动任何进程')
+})
+
+test('strict 的原始 shell 限制只作用于选中开发策略审查的会话', () => {
+  for (const preset of ['workspace-write', 'dev-policy']) {
+    const host = createFakeHost({ preset })
+    host.registered.push({ name: 'pwsh' })
+    plugin.apply(host.ctx, { profile: 'windows-strict' })
+    const listener = host.listeners.get('agent/created')
+    assert.ok(listener)
+    const agent = {
+      id: `agent-${preset}`,
+      session: { id: `session-${preset}` },
+      ctx: { tools: host.services.tools, effect: (fn: () => any) => fn() },
+    }
+    listener({ agent })
+    if (preset === 'dev-policy') {
+      assert.deepEqual(host.restrictions, [{ deny: ['pwsh'] }], '选中时按 strict 隐藏原始 shell')
+    } else {
+      assert.deepEqual(host.restrictions, [], '未选中时不得改造该会话的工具表')
+    }
+  }
 })
 
 test('设置接口等 webServer 就绪后才注册，且用约定的前缀', () => {

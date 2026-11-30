@@ -91,7 +91,7 @@ function pushReviewStatus(lines: string[], review: any): void {
     const operations = Array.isArray(review.operations) && review.operations.length > 0
       ? review.operations.join(', ')
       : '（无）'
-    lines.push(`AI 复核：已启用（${review.provider}/${review.model}，模式 ${review.mode}，超时 ${review.timeoutMs}ms，可复核 ${operations}）`)
+    lines.push(`AI 复核：已启用（${review.provider}/${review.model}，模式 ${review.mode}，超时 ${review.timeoutMs}ms，可复核 ${operations}，拒绝处置 ${review.onDeny ?? 'reject'}）`)
   } else if (review.enabled === true) {
     lines.push(`AI 复核：已启用但未生效（模式 ${review.mode}）；请检查 review.provider / review.model / review.operations`)
   } else {

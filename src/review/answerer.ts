@@ -302,18 +302,24 @@ export function createReviewAnswerer(deps: ReviewAnswererDeps): ReviewAnswerer {
     // 模型拒绝但部署允许“一次性覆盖”：先在原生审批里询问用户；无论用户允许
     // 一次、拒绝还是取消，都把最终审批结论写进同一条复核审计。
     if (parsed.value.decision === 'deny' && view.onDeny === 'ask-user') {
-      const approval = await next()
-      settleWith(record, {
-        outcome: 'denied',
-        decision: 'deny',
+      const denial = {
+        outcome: 'denied' as const,
+        decision: 'deny' as const,
         reasonCode: parsed.value.reasonCode,
         reason: parsed.value.reason,
         model,
         promptVersion: REVIEW_PROMPT_VERSION,
         durationMs,
-        // 人工允许一次时不要把该操作加入“等价拒绝复用”，否则下一次同操作会被
-        // 静默自动拒绝。人工确认拒绝时才保留复用语义。
+      }
+      // 先让审批卡片看到模型拒绝结论；人工作答后再写最终审计与计数。
+      deps.registry.preview(record, denial)
+      const approval = await next()
+      settleWith(record, {
+        ...denial,
+        // 人工允许一次时不要把该操作加入“等价拒绝复用”或拒绝预算；人工确认
+        // 拒绝时才保留复用与预算语义。
         recordDenial: approval !== 'allowed-once',
+        countAsDenial: approval !== 'allowed-once',
       }, approval)
       return approval
     }

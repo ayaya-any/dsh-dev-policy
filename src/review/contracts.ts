@@ -331,6 +331,7 @@ export const REVIEW_SKIP_LABELS: Readonly<Record<string, string>> = Object.freez
   'review-parse-incomplete': '命令无法被安全解析',
   'review-network-access': '可能访问网络的调用不做自动复核',
   'review-environment-change': '会修改受管环境的调用不做自动复核',
+  'review-untrusted-executable': '程序身份无法确认',
   'review-untrusted-workspace': '工作区不是受信任根目录',
   'review-skip': '未通过复核资格判定',
   'review-missing-identity': '宿主未暴露会话或调用标识，无法关联到一次具体调用',

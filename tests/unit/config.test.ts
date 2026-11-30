@@ -715,7 +715,7 @@ test('project directory overrides must stay inside the workspace', () => {
   assert.equal(inside.effective.profiles['windows-dev'].paths.build, '${WORKSPACE}/custom/build')
   assert.equal(inside.effective.profiles['windows-dev'].paths.venv, '${WORKSPACE}/.dsh-work/venv')
 
-  for (const outside of ['C:/outside/build', '\\\\server\\share\\build', '/build', '${USERPROFILE}/build', '${WORKSPACE}/../build']) {
+  for (const outside of ['C:/outside/build', '\\\\server\\share\\build', '/build', '${USERPROFILE}/build', '${WORKSPACE}/../build', 'C:/evil${WORKSPACE}/build', 'foo${WORKSPACE}/build']) {
     const rejected = projectResult(trusted, {
       profiles: { 'windows-dev': { paths: { build: outside } } },
     })

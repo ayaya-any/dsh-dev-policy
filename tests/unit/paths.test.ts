@@ -376,13 +376,14 @@ test('physicalPath resolves a real directory junction', async (t) => {
 
 test('isProtectedPath follows a junction into a credential directory', async () => {
   const base = await mkdtemp(join(tmpdir(), 'dsh-paths-protected-link-'))
+  let link = ''
   try {
     const home = join(base, 'home')
     const ssh = join(home, '.ssh')
     const workspace = join(base, 'ws')
     await mkdir(ssh, { recursive: true })
     await mkdir(workspace)
-    const link = join(workspace, 'ssh-link')
+    link = join(workspace, 'ssh-link')
     let created = false
     try {
       await symlink(ssh, link, 'junction')
@@ -401,6 +402,9 @@ test('isProtectedPath follows a junction into a credential directory', async () 
       assert.ok(true, '无法创建 junction；跳过链接受保护路径断言')
     }
   } finally {
+    if (link !== '') {
+      await rm(link, { recursive: true, force: true }).catch(() => {})
+    }
     await rm(base, { recursive: true, force: true })
   }
 })

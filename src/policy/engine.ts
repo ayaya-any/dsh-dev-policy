@@ -54,11 +54,10 @@ const NETWORK_OPERATIONS: Set<string> = new Set([
   OPERATION.DEPENDENCY_RESTORE,
 ])
 
-/** strict 下必须直接拒绝的联网操作：依赖安装/还原与远程写（push、pull 等）。 */
+/** strict 下必须直接拒绝的联网操作：依赖安装/还原；远程写由预设的 ask 决定。 */
 const STRICT_NETWORK_DENIED_OPERATIONS: Set<string> = new Set([
   OPERATION.DEPENDENCY_INSTALL,
   OPERATION.DEPENDENCY_RESTORE,
-  OPERATION.GIT_REMOTE_WRITE,
 ])
 
 /** 该预设是否拒绝这个需要联网的操作。 */
@@ -515,18 +514,26 @@ function ruleMatchesCall(match: Record<string, any>, call: CallContext, analysis
     const network = analysis?.requiresNetwork === true || units.some((unit) => unit.requiresNetwork === true)
     if (match.requiresNetwork !== network) return false
   }
-  if (match.executable !== undefined) {
-    const wanted = String(match.executable).toLowerCase()
-    if (!units.some((unit) => String(unit.executable ?? '').toLowerCase() === wanted)) return false
-  }
-  if (match.subcommand !== undefined) {
-    const wanted = asArray(match.subcommand).map((value) => String(value).toLowerCase())
-    if (!units.some((unit) => wanted.includes(String(unit.subcommand ?? '').toLowerCase()))) return false
-  }
-  if (match.operation !== undefined) {
-    const wanted = asArray(match.operation).map((value) => String(value).toLowerCase())
-    const present = units.flatMap((unit) => (unit.operations ?? []).map((op) => String(op).toLowerCase()))
-    if (!present.some((op) => wanted.includes(op))) return false
+  // 程序、子命令与操作必须由同一个评估单元同时满足；复合命令不能靠不同语句
+  // 各满足一个条件来拼出一条规则命中。
+  if (match.executable !== undefined || match.subcommand !== undefined || match.operation !== undefined) {
+    const executable = match.executable === undefined ? null : String(match.executable).toLowerCase()
+    const subcommands = match.subcommand === undefined
+      ? null
+      : asArray(match.subcommand).map((value) => String(value).toLowerCase())
+    const operations = match.operation === undefined
+      ? null
+      : asArray(match.operation).map((value) => String(value).toLowerCase())
+    const matchedUnit = units.some((unit) => {
+      if (executable !== null && String(unit.executable ?? '').toLowerCase() !== executable) return false
+      if (subcommands !== null && !subcommands.includes(String(unit.subcommand ?? '').toLowerCase())) return false
+      if (operations !== null) {
+        const present = (unit.operations ?? []).map((op) => String(op).toLowerCase())
+        if (!present.some((op) => operations.includes(op))) return false
+      }
+      return true
+    })
+    if (!matchedUnit) return false
   }
   return true
 }
@@ -561,6 +568,16 @@ function escalate(decision: Decision, context: EvaluationContext): Escalation {
     if (decision === DECISION.ALLOW && operations.some((operation) => NETWORK_OPERATIONS.has(operation))) {
       return { decision: DECISION.ASK, extra: 'network-requires-approval',
         message: `\`${call.profile}\` 预设要求确认需要网络的 Git 读取操作。` }
+    }
+  }
+
+  if (decision === DECISION.ALLOW
+      && analysis?.requiresNetwork === true
+      && !operations.some((operation) => NETWORK_OPERATIONS.has(operation))) {
+    return {
+      decision: DECISION.ASK,
+      extra: 'network-requires-approval',
+      message: '该命令会访问网络，但具体操作没有对应的联网分类，因此需要确认。',
     }
   }
 
@@ -665,6 +682,15 @@ function presetDecision(context: EvaluationContext): PresetOutcome {
   }
 
   let merged = strictest(...decisions)
+
+  // 有联网意图、但操作本身不在 NETWORK_OPERATIONS 里（例如 npm view 的
+  // requiresNetwork）时，不能因为映射成 git-read 就自动放行。
+  if (merged === DECISION.ALLOW
+      && analysis?.requiresNetwork === true
+      && !allUnitOperations.some((operation) => NETWORK_OPERATIONS.has(operation))) {
+    merged = DECISION.ASK
+    reasons.push('network-requires-approval')
+  }
 
   // 复合命令永不自动执行：每一段都通过了，整体仍然需要一次确认（设计 §5.1）。
   if (analysis?.compound === true && merged === DECISION.ALLOW) {
