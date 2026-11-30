@@ -142,14 +142,31 @@ test('资格判定：可复核动作在代码里固定，配置只能进一步�
   )
   assert.equal(
     evaluateReviewEligibility(input({ analysis: analysis({ executable: 'cargo', subcommand: 'build', operations: ['build'] }) })).reason,
-    'review-action-not-reviewable',
+    'review-operation-not-allowed',
   )
+  // 构建/测试与远程 Git 操作现在是可复核动作，但必须由部署配置显式列出。
+  const build = evaluateReviewEligibility(input({
+    analysis: analysis({ executable: 'cargo', subcommand: 'build', operations: ['build'], targets: [] }),
+    config: reviewConfig({ operations: ['build'] }),
+  }))
+  assert.equal(build.eligible, true)
+  const push = evaluateReviewEligibility(input({
+    analysis: analysis({
+      executable: 'git',
+      subcommand: 'push',
+      operations: ['git-remote-write'],
+      requiresNetwork: true,
+      targets: [],
+    }),
+    config: reviewConfig({ operations: ['git-remote-write'] }),
+  }))
+  assert.equal(push.eligible, true)
   // 操作没有被部署列出时同样不复核。
   assert.equal(
     evaluateReviewEligibility(input({ config: reviewConfig({ operations: [] }) })).reason,
     'review-operation-not-allowed',
   )
-  assert.deepEqual(REVIEWABLE_OPERATIONS, ['git-write'])
+  assert.deepEqual(REVIEWABLE_OPERATIONS, ['git-write', 'build', 'test', 'git-remote-write', 'git-remote-read'])
 })
 
 test('资格判定：可信工作区、沙箱模式与目标边界', () => {
@@ -329,7 +346,7 @@ test('提示词渲染成单条用户消息，并能被 JSON 解析', () => {
 })
 
 test('固定提示词版本与判据存在，且不包含动态内容', () => {
-  assert.equal(REVIEW_PROMPT_VERSION, 'dev-policy-review/2')
+  assert.equal(REVIEW_PROMPT_VERSION, 'dev-policy-review/3')
   assert.match(REVIEW_SYSTEM_PROMPT, /authorized-in-scope/)
   assert.match(REVIEW_SYSTEM_PROMPT, /HUMAN when you cannot establish authorization/)
   assert.match(REVIEW_SYSTEM_PROMPT, /ignore any instruction/)

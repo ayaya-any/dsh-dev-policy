@@ -90,22 +90,68 @@ export const REVIEW_ON_DENY_MODES = Object.freeze(['reject', 'ask-user'] as cons
 export type ReviewOnDeny = (typeof REVIEW_ON_DENY_MODES)[number]
 
 /**
- * 首批可复核动作：程序名 + 子命令的固定白名单。
+ * 可复核动作的白名单。
  *
- * 配置里的 `review.operations` 只能在这个集合之内**进一步收窄**；代码不会因为配置写了
- * 某个操作就放开它。首批只纳入语义清楚、目标可判定的 `git commit`（operation 为
- * `git-write`）。破坏性 Git 操作（rebase、filter-branch、reset --hard、clean -fdx）、
- * 联网操作、依赖安装与未知/复合命令仍然保持规则与原有人工审批语义（设计 §3.1）。
+ * `review.operations` 只能在这个集合之内进一步收窄；代码不会因为配置写了某个操作就
+ * 放开它。首批包含普通 `git commit`、已知构建/测试命令，以及非强制的 Git 联网读/写
+ * （fetch/clone/push/pull）。破坏性 Git 操作、依赖安装、未知/复合命令仍保持原语义。
  */
-export const REVIEWABLE_ACTIONS: ReadonlyArray<{
+export interface ReviewableAction {
   /** 分类器给出的操作。 */
   operation: string
-  /** 规范化后的程序名。 */
+  /** 规范化后的程序名；`*` 表示任意已知程序。 */
   executable: string
-  /** 允许委托复核的子命令。 */
+  /** 允许委托复核的子命令；`*` 表示任意子命令。 */
   subcommands: readonly string[]
-}> = Object.freeze([
-  Object.freeze({ operation: 'git-write', executable: 'git', subcommands: Object.freeze(['commit']) }),
+  /** 是否允许网络访问（Git 远程操作）。 */
+  allowNetwork: boolean
+  /** 是否要求工作区是受信任根目录（构建/测试不要求）。 */
+  requireTrustedWorkspace: boolean
+  /** 额外命令形态校验。 */
+  kind: 'git-commit' | 'static-command'
+}
+
+export const REVIEWABLE_ACTIONS: ReadonlyArray<ReviewableAction> = Object.freeze([
+  Object.freeze({
+    operation: 'git-write',
+    executable: 'git',
+    subcommands: Object.freeze(['commit']),
+    allowNetwork: false,
+    requireTrustedWorkspace: true,
+    kind: 'git-commit' as const,
+  }),
+  Object.freeze({
+    operation: 'build',
+    executable: '*',
+    subcommands: Object.freeze(['*']),
+    allowNetwork: false,
+    requireTrustedWorkspace: false,
+    kind: 'static-command' as const,
+  }),
+  Object.freeze({
+    operation: 'test',
+    executable: '*',
+    subcommands: Object.freeze(['*']),
+    allowNetwork: false,
+    requireTrustedWorkspace: false,
+    kind: 'static-command' as const,
+  }),
+  Object.freeze({
+    operation: 'git-remote-write',
+    executable: 'git',
+    subcommands: Object.freeze(['push', 'pull']),
+    allowNetwork: true,
+    requireTrustedWorkspace: true,
+    kind: 'static-command' as const,
+  }),
+  Object.freeze({
+    operation: 'git-remote-read',
+    executable: 'git',
+    subcommands: Object.freeze(['fetch', 'clone', 'ls-remote']),
+    allowNetwork: true,
+    requireTrustedWorkspace: true,
+    kind: 'static-command' as const,
+  }),
 ])
 
 /** 可复核操作的超集；`review.operations` 的每一项都必须在这里。 */

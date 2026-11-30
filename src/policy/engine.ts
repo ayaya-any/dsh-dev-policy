@@ -302,6 +302,8 @@ interface EvaluationContext {
   helpers: EvaluateHelpers
   /** 评估单元。 */
   units: Unit[]
+  /** 本次决策是否走了“安全复合命令自动放行”路径。 */
+  safeCompound?: boolean
 }
 
 /** 结构性强制的结论：规则层的决定被预设的硬性约束抬升或降级。 */
@@ -618,11 +620,65 @@ function escalate(decision: Decision, context: EvaluationContext): Escalation {
   return { decision, message: null }
 }
 
+/**
+ * 安全复合命令：每一段都是本预设允许的本地操作、没有重定向/变量/联网/未知段，
+ * 并且没有命中任何规则时，整体可以自动放行。任何一段为 ask/deny 都返回 null，
+ * 继续走原来的“复合命令需要确认”路径。
+ */
+function safeCompoundDecision(
+  context: EvaluationContext,
+  operationPolicy: Record<string, Decision>,
+  behavior: ProfileBehavior,
+): PresetOutcome | null {
+  const { call, analysis, units } = context
+  if (behavior.allowSafeCompound !== true) return null
+  if (analysis.compound !== true || analysis.dynamic === true || analysis.invokesShell === true) return null
+  if (analysis.requiresNetwork === true || analysis.modifiesEnvironment === true) return null
+  if (!Array.isArray(analysis.parseErrors)) return null
+  // 只允许语句分隔、管道和链式连接；重定向、变量、子表达式、脚本块等仍需确认。
+  const allowedCodes = new Set(['separator', 'pipe', 'chain'])
+  if (analysis.parseErrors.some((code) => !allowedCodes.has(String(code)))) return null
+  if (!Array.isArray(analysis.executables) || analysis.executables.some((identity) => !identity.trusted)) return null
+  if (units.length < 2) return null
+
+  const allOperations: string[] = []
+  for (const unit of units) {
+    if (unit.pathsWithinWorkspace === false) return null
+    if (Array.isArray(unit.rejectedPaths) && unit.rejectedPaths.length > 0) return null
+    if (unit.requiresNetwork === true) return null
+    const operations = Array.isArray(unit.operations) && unit.operations.length > 0
+      ? unit.operations
+      : [OPERATION.UNKNOWN]
+    for (const operation of operations) {
+      allOperations.push(operation)
+      if (operation === OPERATION.UNKNOWN || operation === OPERATION.SCRIPT_EXEC) return null
+      const decision = operationPolicy[operation] ?? DECISION.ASK
+      if (decision !== DECISION.ALLOW) return null
+      if (TRUST_REQUIRED_OPERATIONS.has(operation) && call.trustedWorkspace !== true) return null
+    }
+  }
+  // 复合命令本身不能再绕开网络/环境等结构性限制。
+  if (allOperations.some((operation) => NETWORK_OPERATIONS.has(operation))) return null
+
+  return {
+    decision: DECISION.ALLOW,
+    reason: REASON.COMPOUND_ALLOW,
+    message: '复合命令的每一段都是本预设允许的本地操作；宿主沙箱仍然生效。',
+    ruleIds: [],
+  }
+}
+
 /** 没有规则命中时，按当前预设做决定。 */
 function presetDecision(context: EvaluationContext): PresetOutcome {
   const { call, analysis, config, profileConfig, defaults, units } = context
   const operationPolicy: Record<string, Decision> = profileConfig?.operationPolicy ?? {}
   const behavior: ProfileBehavior = profileConfig?.behavior ?? {}
+
+  const compound = safeCompoundDecision(context, operationPolicy, behavior)
+  if (compound !== null) {
+    context.safeCompound = true
+    return compound
+  }
 
   const decidingUnits = units.filter((unit) => unit.parseOk !== false)
   // 复合/不完整命令仍可能拆出明确的 deny 操作（例如 `git reset --hard; git status`）。
@@ -806,6 +862,7 @@ function makeResult(
 ): PolicyResult {
   // 语法是否可证明与规则/预设无关：一条匹配的子命令不能替整段不完整输入授权。
   if (decision === DECISION.ALLOW
+      && context.safeCompound !== true
       && (context.analysis.parseOk !== true || context.analysis.compound || context.analysis.dynamic)) {
     decision = DECISION.ASK
     reason = REASON.FALLBACK_PARSE_ERROR

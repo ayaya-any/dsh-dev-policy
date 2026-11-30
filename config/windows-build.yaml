@@ -21,6 +21,7 @@ profiles:
       preferExistingLockfiles: true
       preferOfflineDependencies: true
       useExistingCmakePresets: true
+      allowSafeCompound: true
 
     shellTools: ask
 

@@ -22,6 +22,9 @@ profiles:
       preferExistingLockfiles: true
       preferOfflineDependencies: false
       useExistingCmakePresets: true
+      # 全部由本预设 allow 的单元组成的复合命令自动放行；重定向、变量、
+      # 未知段和任何 ask/deny 段仍需要确认。
+      allowSafeCompound: true
 
     shellTools: ask
 

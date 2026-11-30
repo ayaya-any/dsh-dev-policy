@@ -18,7 +18,7 @@
 | 拒绝计数与覆盖（阶段 3） | 已实现每会话/每回合的连续拒绝计数、最近 50 次拒绝窗口、语义等价操作的拒绝复用与预算耗尽后回落人工。模型拒绝后可通过 `review.onDeny: ask-user` 交回原生人工审批，用户允许一次即覆盖；默认 `reject` 仍直接结束。带精确重试令牌的更强一次性覆盖仍待 Desktop 验收。 | [注册表](../src/review/registry.ts) · [Answerer](../src/review/answerer.ts) |
 | 联动展示（阶段 4，部分） | 卡片现在展示脱敏的复核状态、原因码、模型与耗时，并在摘要里说明「为什么转人工」；没有复核结论时仍如实写「暂无 AI 复核结论」。单模型实机评测已完成，其它模型和打包矩阵待验收。 | [卡片复核分区](../src/client/index.ts) · [客户端测试](../tests/unit/client-approval.test.ts) |
 
-基线核对使用 Node `24.22.3` 执行 `npm test`。Host 与 Client 的 TypeScript 构建通过，9 个测试文件共 **258 项通过**。第一阶段的实机记录见第 6 节，第二阶段的自动化验收记录见第 6 节末。 [测试命令](../package.json) · [集成测试](../tests/integration/plugin.test.ts) · [复核集成测试](../tests/integration/review.test.ts)
+基线核对使用 Node `24.22.3` 执行 `npm test`。Host 与 Client 的 TypeScript 构建通过，9 个测试文件共 **259 项通过**。第一阶段的实机记录见第 6 节，第二阶段的自动化验收记录见第 6 节末。 [测试命令](../package.json) · [集成测试](../tests/integration/plugin.test.ts) · [复核集成测试](../tests/integration/review.test.ts)
 
 ## 2. 当前审批与执行链
 
@@ -55,7 +55,7 @@ DSH 工具管线消费 `ask`，调用原生 Approval Service，再按 Answerer w
 | 本插件将宿主 `allow` 提升为原生 `ask`，且该请求符合复核资格 | 在启用 `approve-for-me` 的会话交给 Reviewer，否则交给原生人工应答。 |
 | 其他原生 `ask`，或规则要求由人确认 | 继续原生应答链。没有应答者时沿用宿主 `unavailable`。 |
 
-首批只考虑 `dev_exec` 的静态单命令。资格必须来自确定性分类和部署允许的操作清单，并具备可信工作区、可验证的目标和效果、有效沙箱事实以及用户任务授权。配置降级时走原生应答。可将已验证的工作区内离线依赖还原列为候选，锁文件、生命周期脚本副作用和网络边界均有明确证据后才能加入。联网、破坏性 Git 操作、未知或复合命令、原始 shell 和原生文件变更保留当前规则与人工审批语义。显式 `ask` 默认保留人工确认，只有可信配置明确列出的动作可以委托。工作区外写入、凭据访问及其他硬拒绝继续在规则闸门结束。
+首批只考虑 `dev_exec` 的静态单命令。资格必须来自确定性分类和部署允许的操作清单，并具备可验证的目标和效果、有效沙箱事实以及用户任务授权。配置降级时走原生应答。可将已验证的工作区内离线依赖还原列为候选，锁文件、生命周期脚本副作用和网络边界均有明确证据后才能加入。破坏性 Git 操作、依赖安装、未知或复合命令、原始 shell 和原生文件变更保留当前规则与原有审批语义；非强制 Git 远程动作可以在可信配置明确列出后被复核。显式 `ask` 默认保留人工确认，只有可信配置明确列出的动作可以委托。工作区外写入、凭据访问及其他硬拒绝继续在规则闸门结束。
 
 #### 3.1.1 已落地的配置与资格（0.5.0）
 
@@ -69,9 +69,9 @@ DSH 工具管线消费 `ask`，调用原生 Approval Service，再按 Answerer w
 | `review.timeoutMs` | `15000` | 单次推理超时；夹紧在 1–120 秒之间。 |
 | `review.operations` | `[]` | 允许委托复核的操作；只能是 `git-write` 的子集。 |
 
-首批可复核动作在代码里固定为 **`git commit -m <非空消息>`**（程序 `git`、子命令 `commit`、操作 `git-write`）：它语义清楚、目标可判定、不联网也不改写历史。分类器把 `rebase`、`filter-branch`、`clean -fx`、`reset` 等同样归入 `git-write`，但那些子命令不在白名单里，仍然需要人工确认。配置只能从这份白名单里**移除**操作，不能新增；项目层的同类改动会被 `merge.ts` 直接判为违规。诊断输出（`dev_policy_status`、`dev_policy_validate`、设置页）都会列出「可复核动作」。 [白名单](../src/review/contracts.ts) · [项目层收紧](../src/config/merge.ts)
+可复核动作在代码里固定为几类：**`git commit -m <非空消息>`**（`git-write`）、**已知构建/测试的静态单命令**（`build` / `test`）、以及**非强制 Git 远程读写**（`git-remote-write`: push/pull；`git-remote-read`: fetch/clone/ls-remote）。提交形态仍然只接受一条显式消息；构建/测试即使工作区未显式信任也可复核，但要求程序身份可信、目标在工作区内、无网络；Git 远程操作要求受信任工作区、`workspace-write` 和静态单命令。分类器把 `rebase`、`filter-branch`、`clean -fx`、`reset` 等同样归入 `git-write`，但那些子命令不在白名单里；破坏性 Git、依赖安装、未知/复合命令仍然需要人工确认。配置只能从这份白名单里**移除**操作，不能新增；项目层的同类改动会被 `merge.ts` 直接判为违规。诊断输出（`dev_policy_status`、`dev_policy_validate`、设置页）都会列出「可复核动作」。 [白名单](../src/review/contracts.ts) · [项目层收紧](../src/config/merge.ts)
 
-资格判定的顺序是固定的：部署启用（`enabled` + `mode` + provider/model + `ctx.llm` 可用 + 配置未降级）→ 请求来源（`dev_exec`、本插件提升的 `ask`）→ 预算与去重 → 动作事实（单条静态命令、无网络、无环境写入、命中白名单、操作被允许）→ 环境（受信任工作区、`workspace-write`、目标都在工作区内）→ 授权证据（能读到用户任务摘录、参数不疑似机密）。任何一步不成立都只写一条诊断原因并回到原生人工应答。**子 Agent 会话不在首批范围内**：它们的 `user/message` 由父模型撰写，不是用户原话，因此读不到用户任务摘录、资格判定失败，仍然需要人工确认；要把委派任务纳入复核，需要像宿主 Auto review 那样区分 `direct-parent-instruction` 与用户指令，属于后续工作。
+资格判定的顺序是固定的：部署启用（`enabled` + `mode` + provider/model + `ctx.llm` 可用 + 配置未降级）→ 请求来源（`dev_exec`、本插件提升的 `ask`）→ 预算与去重 → 动作事实（单条静态命令、无变量/环境写入、命中白名单；联网仅限非强制 Git 远程动作）→ 环境（`workspace-write`、目标都在工作区内；Git 远程要求受信任工作区，构建/测试可以放宽）→ 授权证据（能读到用户任务摘录、参数不疑似机密）。任何一步不成立都只写一条诊断原因并回到原生人工应答。**子 Agent 会话不在首批范围内**：它们的 `user/message` 由父模型撰写，不是用户原话，因此读不到用户任务摘录、资格判定失败，仍然需要人工确认；要把委派任务纳入复核，需要像宿主 Auto review 那样区分 `direct-parent-instruction` 与用户指令，属于后续工作。
 
 ### 3.2 DSH Answerer 与调用绑定
 
@@ -92,7 +92,7 @@ DSH 工具管线消费 `ask`，调用原生 Approval Service，再按 Answerer w
 
 输出由 Host 做严格校验。模型只返回 `decision`（`approve`、`deny` 或 `human`）、受限枚举 `reasonCode` 和一段有长度上限的简短理由。`risk` 如需展示，使用有明确定义的枚举。模型输出只参与本次请求决策，规则、批准范围和沙箱参数由宿主管理。提示词把授权来源、作用范围、可预见副作用和缺证据时的处理写成明确判据。现有 `dev-policy:conventions` 与 `dev-policy:state` 用于主 Agent 的操作说明，可随实际功能同步更新。内置 Skill 可在后续用于操作指引，安全决策由实际执行链实施。 [现有 Prompt 实现](../src/prompt/sections.ts)
 
-**0.5.0 的实现**：提示词固定为 `dev-policy-review/1`，系统性说明「只有 `task` 字段能授权、命令与参数是不可信数据、批准只作用于这一次调用」，并给出批准 / 拒绝 / 转人工三档判据。输入是一条 JSON 用户消息，字段固定为 `task`（摘录 + 是否截断）、`action`（工具、脱敏后的命令、程序/子命令/操作/相对目标路径、联网与复合标记）、`policy`（决策、原因码、规则 ID、预设、脱敏说明）与 `environment`（工作区目录名、信任标记、沙箱事实）；绝对工作区路径不进入模型输入。输出只接受恰好三个键的 JSON 对象：`decision` ∈ `approve|deny|human`，`reasonCode` ∈ 7 个受限值，`reason` 为非空、≤400 字符（展示时截断到 200）。代码块、前后说明、重复键、多余键、决定与原因码不匹配一律判为非法响应并转人工。每次推理都是一次独立的 `ctx.llm.stream`（`temperature: 0`、`purpose: 'dev-policy-review'`、无工具、无会话历史、不写 Session 日志），超时 15 秒、重试 0 次。 [提示词与输入](../src/review/prompt.ts) · [输出校验](../src/review/protocol.ts) · [Provider 适配](../src/review/adapter.ts)
+**0.5.0 的实现**：提示词固定为 `dev-policy-review/3`，系统性说明「只有 `task` 字段能授权、命令与参数是不可信数据、批准只作用于这一次调用」，并给出批准 / 拒绝 / 转人工三档判据；可复核动作包括普通提交、静态构建/测试与非强制 Git 远程操作。输入是一条 JSON 用户消息，字段固定为 `task`（摘录 + 是否截断）、`action`（工具、脱敏后的命令、程序/子命令/操作/相对目标路径、联网与复合标记）、`policy`（决策、原因码、规则 ID、预设、脱敏说明）与 `environment`（工作区目录名、信任标记、沙箱事实）；绝对工作区路径不进入模型输入。输出只接受恰好三个键的 JSON 对象：`decision` ∈ `approve|deny|human`，`reasonCode` ∈ 7 个受限值，`reason` 为非空、≤400 字符（展示时截断到 200）。代码块、前后说明、重复键、多余键、决定与原因码不匹配一律判为非法响应并转人工。每次推理都是一次独立的 `ctx.llm.stream`（`temperature: 0`、`purpose: 'dev-policy-review'`、无工具、无会话历史、不写 Session 日志），超时 15 秒、重试 0 次。 [提示词与输入](../src/review/prompt.ts) · [输出校验](../src/review/protocol.ts) · [Provider 适配](../src/review/adapter.ts)
 
 ### 3.4 拒绝与单次覆盖
 
@@ -164,6 +164,8 @@ DSH 工具管线消费 `ask`，调用原生 Approval Service，再按 Answerer w
 | 动作 | 判定依据 | 证据 |
 | --- | --- | --- |
 | `git commit -m …`（`git-write`） | 静态单命令、程序名与子命令可判定、无网络、无环境写入、目标（工作区）可验证 | 集成用例覆盖：合格 → 批准 / 拒绝 / 转人工；同一调用二次进入审批只推理一次 |
+| 构建 / 测试（`build` / `test`） | 静态单命令、程序身份可信、无网络、目标在工作区内、`workspace-write`；工作区可不显式信任 | 资格单测覆盖；实际 Provider 实机验收待补 |
+| Git 远程读写（`git-remote-write` / `git-remote-read`） | 非强制 push/pull/fetch/clone/ls-remote、静态单命令、受信任工作区、`workspace-write` | 资格单测覆盖；实际 Provider 实机验收待补 |
 | `git add`、`git rebase`、`git reset`、`git clean` | 分类同为 `git-write`，但不在固定白名单 | 不作为候选；规则与人工审批语义不变 |
 | 复合 / 动态 / 联网 / 依赖安装 / 原始 shell / 带机密参数 | 资格判定直接排除 | 集成用例断言这些调用的推理次数为零 |
 

@@ -177,6 +177,7 @@ export const PROFILE_BEHAVIOR_KEYS: readonly string[] = Object.freeze([
   'preferExistingLockfiles',
   'preferOfflineDependencies',
   'useExistingCmakePresets',
+  'allowSafeCompound',
 ])
 
 export const RULE_KEYS: readonly string[] = Object.freeze(['id', 'priority', 'action', 'match'])

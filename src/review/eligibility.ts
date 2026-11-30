@@ -191,27 +191,41 @@ export function evaluateReviewEligibility(input: EligibilityInput): EligibilityV
   if (analysis.compound === true) return verdict(false, 'review-compound-command', enabled)
   if (analysis.dynamic === true) return verdict(false, 'review-dynamic-command', enabled)
   if (analysis.invokesShell === true) return verdict(false, 'review-compound-command', enabled)
-  if (analysis.requiresNetwork === true) return verdict(false, 'review-network-access', enabled)
   if (analysis.modifiesEnvironment === true) return verdict(false, 'review-environment-change', enabled)
 
   const operations = analysis.operations ?? []
   if (operations.length === 0) return verdict(false, 'review-action-not-reviewable', enabled)
+  const executable = (analysis.executable ?? '').toLowerCase()
+  const subcommand = (analysis.subcommand ?? '').toLowerCase()
   const action = REVIEWABLE_ACTIONS.find((entry) =>
-    entry.executable === (analysis.executable ?? '')
-    && entry.subcommands.includes((analysis.subcommand ?? '').toLowerCase())
-    && operations.includes(entry.operation))
+    entry.operation !== undefined
+    && operations.includes(entry.operation)
+    && (entry.executable === '*' || entry.executable === executable)
+    && (entry.subcommands.includes('*') || entry.subcommands.includes(subcommand)))
   if (!action) return verdict(false, 'review-action-not-reviewable', enabled)
-  const parsed = analyseShellCommand(input.command)
-  const args = parsed.statements[0]?.args
-  if (!parsed.parseOk || parsed.statements.length !== 1 || args?.length !== 3
-      || args[0] !== 'commit' || args[1] !== '-m' || args[2].trim() === '') {
-    return verdict(false, 'review-unsupported-commit-form', enabled)
+  if (analysis.requiresNetwork === true && action.allowNetwork !== true) {
+    return verdict(false, 'review-network-access', enabled)
+  }
+  if (action.requireTrustedWorkspace === true && input.trustedWorkspace !== true) {
+    return verdict(false, 'review-untrusted-workspace', enabled)
   }
   for (const operation of operations) {
     if (!view.operations.includes(operation)) return verdict(false, 'review-operation-not-allowed', enabled)
   }
 
-  if (input.trustedWorkspace !== true) return verdict(false, 'review-untrusted-workspace', enabled)
+  const parsed = analyseShellCommand(input.command)
+  if (!parsed.parseOk || parsed.statements.length !== 1) {
+    return verdict(false, 'review-parse-incomplete', enabled)
+  }
+  if (action.kind === 'git-commit') {
+    const args = parsed.statements[0]?.args
+    if (args?.length !== 3 || args[0] !== 'commit' || args[1] !== '-m' || args[2].trim() === '') {
+      return verdict(false, 'review-unsupported-commit-form', enabled)
+    }
+  } else if (parsed.statements[0]?.program === null) {
+    return verdict(false, 'review-parse-incomplete', enabled)
+  }
+
   if (input.workspaceRoot.trim() === '') return verdict(false, 'review-untrusted-workspace', enabled)
   if (!input.sandboxModes.includes(input.sandboxMode)) return verdict(false, 'review-sandbox-mode', enabled)
   if (input.sandboxMode !== 'workspace-write') return verdict(false, 'review-sandbox-mode', enabled)

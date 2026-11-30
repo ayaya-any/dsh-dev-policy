@@ -337,6 +337,28 @@ test('[regression] allow rules cannot auto-approve incomplete or compound comman
   }
 })
 
+test('[regression] safe compound commands are auto-allowed only when every unit is allow', () => {
+  for (const command of [
+    'git status; git diff',
+    'git status && git diff',
+    'git status | git diff',
+    'git status; cargo build',
+  ]) {
+    const result = decideCommand(command)
+    assert.equal(result.decision, 'allow', command)
+    assert.equal(result.reason, 'compound-allow', command)
+  }
+  for (const command of [
+    'git status; npm install',
+    'git status; git commit -m fixture',
+    'git status; unknown-command',
+    'git status > out.txt',
+  ]) {
+    assert.equal(decideCommand(command).decision, 'ask', command)
+  }
+  assert.equal(decideCommand('git status; git reset --hard').decision, 'deny')
+})
+
 test('[regression] compound commands keep their hard denials', () => {
   for (const command of [
     'git reset --hard HEAD; git status',

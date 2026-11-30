@@ -72,6 +72,8 @@ interface DevPolicyDraft {
   reviewModel: string
   reviewTimeoutMs: string
   reviewGitCommit: boolean
+  reviewBuildTest: boolean
+  reviewRemote: boolean
   reviewOnDeny: boolean
 }
 
@@ -352,6 +354,10 @@ window.__ModuleLoader__.load({
         helpReviewTimeout: '单次推理超时（1–120 秒）；超时后转人工。',
         helpReviewOperations: '目前只能复核 git commit（git-write）；其它动作保留人工审批。',
         reviewGitCommit: '复核 git commit',
+        reviewBuildTest: '复核构建与测试',
+        reviewBuildTestHint: '允许 Reviewer 审核静态的已知构建/测试命令（即使工作区未显式信任）。',
+        reviewRemote: '复核 Git 远程读写（fetch/clone/push/pull）',
+        reviewRemoteHint: '允许 Reviewer 审核非强制的 Git 联网读写；force push 等破坏性操作仍直接拒绝。',
         reviewOnDeny: '模型拒绝后交回人工审批（允许一次覆盖）',
         reviewOnDenyHint: '开启后模型拒绝会转回原生审批，用户可以“允许一次”覆盖；默认关闭，模型拒绝直接结束。',
         protectedPathsLimit: '受保护路径最多 200 项。',
@@ -538,6 +544,10 @@ window.__ModuleLoader__.load({
         helpReviewTimeout: 'Per-review timeout (1–120 s); on timeout the request goes to a human.',
         helpReviewOperations: 'Only git commit (git-write) can be reviewed for now; other actions keep human approval.',
         reviewGitCommit: 'Review git commit',
+        reviewBuildTest: 'Review builds and tests',
+        reviewBuildTestHint: 'Allow the reviewer to assess static build/test commands, even in an untrusted workspace.',
+        reviewRemote: 'Review Git remote operations (fetch/clone/push/pull)',
+        reviewRemoteHint: 'Allow the reviewer to assess non-force Git network operations; destructive force pushes stay denied.',
         reviewOnDeny: 'Hand model denials back to human approval (allow once to override)',
         reviewOnDenyHint: 'When enabled, a model denial returns to native approval and the user can allow once; defaults to off.',
         protectedPathsLimit: 'At most 200 protected paths.',
@@ -806,6 +816,8 @@ window.__ModuleLoader__.load({
         reviewModel: typeof review.model === 'string' ? review.model : '',
         reviewTimeoutMs: numberText(review.timeoutMs),
         reviewGitCommit: operations.includes('git-write'),
+        reviewBuildTest: operations.includes('build') || operations.includes('test'),
+        reviewRemote: operations.includes('git-remote-write') || operations.includes('git-remote-read'),
         reviewOnDeny: review.onDeny === 'ask-user',
       }
     }
@@ -1685,6 +1697,14 @@ window.__ModuleLoader__.load({
         updateDraft({ reviewGitCommit: draft.reviewGitCommit !== true })
       }
 
+      const toggleReviewBuildTest = function (): void {
+        updateDraft({ reviewBuildTest: draft.reviewBuildTest !== true })
+      }
+
+      const toggleReviewRemote = function (): void {
+        updateDraft({ reviewRemote: draft.reviewRemote !== true })
+      }
+
       const toggleReviewOnDeny = function (): void {
         updateDraft({ reviewOnDeny: draft.reviewOnDeny !== true })
       }
@@ -1742,7 +1762,7 @@ window.__ModuleLoader__.load({
             setSaveError(tr('reviewNeedsRoute'))
             return
           }
-          if (draft.reviewGitCommit !== true) {
+          if (draft.reviewGitCommit !== true && draft.reviewBuildTest !== true && draft.reviewRemote !== true) {
             setSaved(false)
             setSaveError(tr('reviewNeedsOperation'))
             return
@@ -1782,7 +1802,11 @@ window.__ModuleLoader__.load({
           reviewProvider: draft.reviewProvider.trim(),
           reviewModel: draft.reviewModel.trim(),
           reviewTimeoutMs: reviewTimeout,
-          reviewOperations: draft.reviewGitCommit === true ? ['git-write'] : [],
+          reviewOperations: [
+            ...(draft.reviewGitCommit === true ? ['git-write'] : []),
+            ...(draft.reviewBuildTest === true ? ['build', 'test'] : []),
+            ...(draft.reviewRemote === true ? ['git-remote-write', 'git-remote-read'] : []),
+          ],
           reviewOnDeny: draft.reviewOnDeny === true ? 'ask-user' : 'reject',
         }
         fetch(ROUTE + '/settings', {
@@ -2062,6 +2086,12 @@ window.__ModuleLoader__.load({
         fieldBlock('reviewOperations', tr('reviewGitCommit'),
           switchControl(draft.reviewGitCommit === true, toggleReviewGitCommit, tr('reviewGitCommit'), draftDisabled),
           tr('reviewOperationsHint'), tr('helpReviewOperations')),
+        fieldBlock('reviewBuildTest', tr('reviewBuildTest'),
+          switchControl(draft.reviewBuildTest === true, toggleReviewBuildTest, tr('reviewBuildTest'), draftDisabled),
+          tr('reviewBuildTestHint'), tr('reviewBuildTestHint')),
+        fieldBlock('reviewRemote', tr('reviewRemote'),
+          switchControl(draft.reviewRemote === true, toggleReviewRemote, tr('reviewRemote'), draftDisabled),
+          tr('reviewRemoteHint'), tr('reviewRemoteHint')),
         fieldBlock('reviewOnDeny', tr('reviewOnDeny'),
           switchControl(draft.reviewOnDeny === true, toggleReviewOnDeny, tr('reviewOnDeny'), draftDisabled),
           tr('reviewOnDenyHint'), tr('reviewOnDenyHint')),

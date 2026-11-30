@@ -679,7 +679,9 @@ export function createRuntime(options: RuntimeOptions) {
       timeoutMs: view.timeoutMs,
       operations: [...view.operations],
       onDeny: view.onDeny,
-      reviewableActions: REVIEWABLE_ACTIONS.map((entry) => `${entry.executable} ${entry.subcommands.join('/')}`),
+      reviewableActions: REVIEWABLE_ACTIONS.map((entry) => entry.executable === '*'
+        ? `${entry.operation}（任意程序）`
+        : `${entry.executable} ${entry.subcommands.join('/')}`),
       promptVersion: REVIEW_PROMPT_VERSION,
       pending: reviewRegistry.pendingCount(),
       lastSkip: reviewRegistry.lastSkip(),

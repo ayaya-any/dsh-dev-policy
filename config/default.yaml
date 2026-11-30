@@ -62,9 +62,9 @@ policy:
 # 另外还需要会话在权限菜单里选中「开发策略审查」。任何一项不满足、配置校验失败、
 # Provider 出错、推理超时或输出不合规，都会回落到原生人工审批，绝不会自动放行。
 #
-# operations 只能从首批可复核动作里选取（目前只有 git commit，归类为 git-write）；
-# 写别的值属于配置错误。破坏性 Git 操作、联网、依赖安装、未知或复合命令仍然需要
-# 人工确认，规则与硬边界不变。
+# operations 只能从固定可复核动作里选取：git-write（git commit）、build、test、
+# git-remote-write（push/pull）与 git-remote-read（fetch/clone/ls-remote）。
+# 写别的值属于配置错误。破坏性 Git 操作、依赖安装、未知或复合命令仍然需要人工确认。
 review:
   enabled: false
   # ask-user：交给人工；approve-for-me：符合资格的请求先交给 Reviewer。

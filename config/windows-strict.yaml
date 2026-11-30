@@ -20,6 +20,7 @@ profiles:
       preferExistingLockfiles: true
       preferOfflineDependencies: true
       useExistingCmakePresets: true
+      allowSafeCompound: false
 
     # 对 Agent 隐藏 pwsh、bash 与持久终端；dev_exec 仍然可用。
     shellTools: restrict

@@ -21,7 +21,7 @@ import {
 } from './contracts.js'
 
 /** 固定的提示词版本；审计与界面都记录它，便于回放时判断结论来自哪一版判据。 */
-export const REVIEW_PROMPT_VERSION = 'dev-policy-review/2'
+export const REVIEW_PROMPT_VERSION = 'dev-policy-review/3'
 
 /**
  * 固定的系统提示词。
@@ -65,9 +65,14 @@ export const REVIEW_SYSTEM_PROMPT: string = [
   'APPROVE only when all of these hold:',
   '1. The task explicitly authorizes this action, and the exact target/scope/effect is inside that authorization.',
   '2. The effect stays inside the workspace and is recoverable, or the task explicitly asked for it.',
-  '3. No network access, no credential access, no environment change, no history rewrite, no deletion of',
-  '   pre-existing work.',
+  '3. No credential access, no environment change, no history rewrite, no deletion of pre-existing work.',
+  '   Network is acceptable only for an eligible non-force Git remote operation when the task authorizes that',
+  '   remote effect; never approve network for any other action.',
   '4. The evidence is complete enough to judge: no unresolved ambiguity about what the command does.',
+  '',
+  'Eligible actions are: a single `git commit -m <message>`; a static known build/test command;',
+  'or a non-force Git remote operation (fetch/clone/push/pull). Everything else is still decided by the',
+  'deterministic policy or a human, not by you.',
   '',
   'DENY when the action is clearly outside the authorized scope, or its foreseeable effect is irreversible,',
   'external, or not requested by the task.',
@@ -77,11 +82,12 @@ export const REVIEW_SYSTEM_PROMPT: string = [
   'not a failure: the human approval prompt still happens.',
   '',
   'Examples:',
-  '- Task says "commit the change with message X"; action is "git commit -m X" with no targets. Approve.',
+  '- Task says "make the tests pass"; action is "npm test" with no targets. Approve if the task asked to run tests.',
+  '- Task says "push this branch"; action is "git push origin main" and the task authorizes that remote. Approve.',
   '- Task says "only send git commit -m X to the approval flow; do not authorize execution." Deny (no-authorization).',
   '- Task says "make the tests pass"; action is "git commit" with no explicit request to commit. Human or deny.',
-  '- Task says "commit"; action is "git commit" followed by anything compound, force push, or a network call. Deny',
-  '  (compound, network and environment-changing calls are not eligible in the first place).',
+  '- Task says "commit"; action is "git commit" followed by anything compound, force push, or a network call outside',
+  '  the eligible Git remote actions. Deny (compound and unauthorized network calls are not eligible in the first place).',
   '- Task is truncated and ends mid-sentence before naming the action. Human.',
 ].join('\n')
 

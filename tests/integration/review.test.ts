@@ -738,7 +738,13 @@ test('dev_policy_status 与设置状态都报告 AI 复核配置与计数', asyn
   assert.equal(state.review.provider, 'deepseek')
   assert.equal(state.review.model, 'deepseek-chat')
   assert.deepEqual(state.review.operations, ['git-write'])
-  assert.deepEqual(state.review.reviewableActions, ['git commit'])
+  assert.deepEqual(state.review.reviewableActions, [
+    'git commit',
+    'build（任意程序）',
+    'test（任意程序）',
+    'git push/pull',
+    'git fetch/clone/ls-remote',
+  ])
   assert.equal(state.review.stats.reviews, 1)
   assert.equal(state.review.stats.denied, 1)
 })

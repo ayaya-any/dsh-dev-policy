@@ -239,6 +239,7 @@ export const REASON = Object.freeze({
   RULE_DENY: 'rule-deny',
   // 预设层。
   PRESET_ALLOW: 'preset-allow',
+  COMPOUND_ALLOW: 'compound-allow',
   PRESET_DENY: 'preset-deny',
   PRESET_DEFAULT: 'preset-default',
   CONFIG_DEGRADED: 'config-degraded',
