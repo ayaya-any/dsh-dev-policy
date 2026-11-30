@@ -12,13 +12,13 @@
 | 会话权限 | 安装 Bundle 后可选「开发策略审查」`dev-policy`。预执行闸门按会话选择生效，该预设使用 DSH 的 `workspace-write` 和 `ask`。 | [Bundle 补丁](../cordis.patch.yml) · [会话判定](../src/core/runtime.ts) |
 | 固定规则 | 已实现 `allow` / `ask` / `deny`、三个 Windows 预设、受信任工作区、受保护路径、保守的 PowerShell 静态分析，以及已知工具与参数的分类。 | [策略引擎](../src/policy/engine.ts) · [工具目录](../src/policy/catalog.ts) · [命令分类](../src/policy/classify.ts) · [解析器](../src/parser/powershell.ts) |
 | 受控执行 | `dev_exec` 通过宿主 shell 执行，受管会话在执行前复核命令、配置修订和工作区。已实现工作区内构建、缓存、临时目录和子进程环境设置。 | [执行器](../src/executor/dev-exec.ts) · [目录与环境](../src/environment/dirs.ts) |
-| 人工审批与设置 | 已实现自定义可展开审批卡片、原生单次应答、Host 上下文接口和设置页。卡片新增「取消当前回合」，经原生 `SessionFace.cancel()` 停止回合；审批详情接口现在要求 `callId` + `sessionId` 归属一致。 | [客户端](../src/client/index.ts) · [Host 路由](../src/api/settings-routes.ts) · [客户端测试](../tests/unit/client-approval.test.ts) |
+| 人工审批与设置 | 已实现自定义可展开审批卡片、原生单次应答、Host 上下文接口和设置页。卡片新增「取消当前回合」，经原生 `SessionFace.cancel()` 停止回合；审批详情接口要求 `callId` + `sessionId` 归属一致。设置页可改预设、shell 工具、受信任/受保护路径、工作区目录、AI 复核（启用/模式/Provider/模型/超时/可复核操作）、`dev_exec` 默认超时、依赖离线偏好与审计保留/轮转；每个设置项带 `?` 说明 tooltip，底部高级设置只显示全局配置文件路径。开关使用 DSH 风格的圆头胶囊。 | [客户端](../src/client/index.ts) · [Host 路由](../src/api/settings-routes.ts) · [客户端测试](../tests/unit/client-approval.test.ts) |
 | 诊断、审计和提示 | 已有三个只读工具、JSONL 审计、模型静态约定与运行时状态。宿主审批结论、插件策略结论与复核结论现在带各自的标识分别记录。 | [诊断工具](../src/tools/management.ts) · [审计](../src/audit/log.ts) · [提示词](../src/prompt/sections.ts) |
 | AI Reviewer（阶段 2） | 已实现：确定性资格判定、按 `callId` 的一次性调用快照、固定版本提示词、`ctx.llm.stream` 单次推理、严格输出校验、失败/超时/取消回落、审批上下文脱敏投影，以及复核通过后的 Guard 重新校验。默认关闭；关闭时审批行为与 0.4.0 一致（审计记录多出几个恒为 `null` 的复核字段）。 | [资格判定](../src/review/eligibility.ts) · [提示词](../src/review/prompt.ts) · [输出校验](../src/review/protocol.ts) · [Provider 适配](../src/review/adapter.ts) · [Answerer](../src/review/answerer.ts) · [注册表](../src/review/registry.ts) |
 | 拒绝计数与覆盖（阶段 3） | 已实现每会话/每回合的连续拒绝计数、最近 50 次拒绝窗口、语义等价操作的拒绝复用与预算耗尽后回落人工。**用户发起的一次性覆盖尚未实现**：它依赖真实 Desktop 中的拒绝关联稳定后再开发。 | [注册表](../src/review/registry.ts) · [Answerer](../src/review/answerer.ts) |
 | 联动展示（阶段 4，部分） | 卡片现在展示脱敏的复核状态、原因码、模型与耗时，并在摘要里说明「为什么转人工」；没有复核结论时仍如实写「暂无 AI 复核结论」。单模型实机评测已完成，其它模型和打包矩阵待验收。 | [卡片复核分区](../src/client/index.ts) · [客户端测试](../tests/unit/client-approval.test.ts) |
 
-基线核对使用 Node `24.22.3` 执行 `npm test`。Host 与 Client 的 TypeScript 构建通过，8 个测试文件共 **196 项通过**。第一阶段的实机记录见第 6 节，第二阶段的自动化验收记录见第 6 节末。 [测试命令](../package.json) · [集成测试](../tests/integration/plugin.test.ts) · [复核集成测试](../tests/integration/review.test.ts)
+基线核对使用 Node `24.22.3` 执行 `npm test`。Host 与 Client 的 TypeScript 构建通过，8 个测试文件共 **223 项通过**。第一阶段的实机记录见第 6 节，第二阶段的自动化验收记录见第 6 节末。 [测试命令](../package.json) · [集成测试](../tests/integration/plugin.test.ts) · [复核集成测试](../tests/integration/review.test.ts)
 
 ## 2. 当前审批与执行链
 
@@ -108,7 +108,7 @@ DSH 工具管线消费 `ask`，调用原生 Approval Service，再按 Answerer w
 
 人工卡片保留工具、命令、影响范围、规则和沙箱事实，详情展开后展示本机 Chat 工具节点参数。后续只展示与当前原生请求关联的脱敏复核状态、原因和人工接手依据。已自动结算的请求通过审计或只读历史可见。重复提交、撤销、会话切换、不同请求的状态重置以及键盘输入法均纳入验收。审批详情接口继续只读，批准与拒绝经原生对象提交。设置写入继续通过 `configEditor` 更新部署补丁行，受全局 YAML 覆盖的字段在界面标明。 [设置契约](settings-contract.md) · [Host 路由](../src/api/settings-routes.ts)
 
-**0.5.0 的现状**：`GET {ROUTE}/approval` 必须同时给出 `callId` 与 `sessionId`；会话不一致或缺失时返回 `found: false`，因此一个会话读不到另一个会话的审批详情。发生过复核时 `aiReview` 返回 `{ status, decision, reasonCode, reason, model, promptVersion, durationMs, at }` 八个脱敏字段；没有复核时保持 `null`。卡片在复核结论存在时会多出一个「AI 复核」可展开分区（状态、模型决定、原因码、理由、模型、提示词版本、耗时），并在摘要里用一行说明「为什么由人接手」（例如「转人工（复核超时）」）。没有结论时卡片仍如实写「暂无 AI 复核结论」，绝不根据缺失字段推断结论。已自动结算的请求不会留下待答卡片，因此复核结论主要通过审计、`dev_policy_status` 与设置页查看。身份认证仍由宿主 Web 服务负责，未在本次改动中验证。设置页**不提供**复核开关：阶段 4 的验收条件要求目标模型评测通过后才开放显式启用，因此启停仍然只能改写可信配置。
+**0.5.0 的现状**：`GET {ROUTE}/approval` 必须同时给出 `callId` 与 `sessionId`；会话不一致或缺失时返回 `found: false`，因此一个会话读不到另一个会话的审批详情。发生过复核时 `aiReview` 返回 `{ status, decision, reasonCode, reason, model, promptVersion, durationMs, at }` 八个脱敏字段；没有复核时保持 `null`。卡片在复核结论存在时会多出一个「AI 复核」可展开分区（状态、模型决定、原因码、理由、模型、提示词版本、耗时），并在摘要里用一行说明「为什么由人接手」（例如「转人工（复核超时）」）。没有结论时卡片仍如实写「暂无 AI 复核结论」，绝不根据缺失字段推断结论。已自动结算的请求不会留下待答卡片，因此复核结论主要通过审计、`dev_policy_status` 与设置页查看。身份认证仍由宿主 Web 服务负责，未在本次改动中验证。设置页**提供**复核开关与模式、Provider、模型、超时和可复核操作；启用前仍建议先完成目标模型评测（阶段 4 的完整验收条件），但界面不再要求手写配置。
 
 现有 JSONL 继续记录插件规则与执行结果。后续为 Reviewer 记录关联标识、模型和提示词版本、耗时、结果、原因码及人工接手原因，再关联 DSH `approval/asked`、`approval/decided` 和工具最终结果。严格区分「Reviewer 同意」与「沙箱允许实际执行」。审计使用最小标识、脱敏摘要和有界路径，保持现有轮转与保留机制。验证凭据、环境值、原始命令参数、用户原话和工具输出均在审计及对外传输前按各自的数据范围过滤。 [现有审计实现](../src/audit/log.ts) · [宿主审批事件](research/tools-pipeline.md)
 
@@ -150,7 +150,7 @@ DSH 工具管线消费 `ask`，调用原生 Approval Service，再按 Answerer w
 
 ### 第二阶段应答器与 Reviewer 的自动化验收
 
-2026-11-27 在同一个工作区里用 Node `24.22.3` 完成。环境事实：DSH `0.2.2-rc.5`（打包版 Desktop）、Profile `desktop`、沙箱 `workspace-write`、Windows ACL 后端（`partial`）。本阶段验收的是**库级与接缝级**行为：真实插件入口、真实配置加载、真实策略引擎、真实资格判定与输出校验，只有模型 Provider 与 `approval/request` waterfall 使用替身。`npm test` 共 **196 项通过**（8 个测试文件）。 [复核单元测试](../tests/unit/review.test.ts) · [复核集成测试](../tests/integration/review.test.ts)
+2026-11-27 在同一个工作区里用 Node `24.22.3` 完成。环境事实：DSH `0.2.2-rc.5`（打包版 Desktop）、Profile `desktop`、沙箱 `workspace-write`、Windows ACL 后端（`partial`）。本阶段验收的是**库级与接缝级**行为：真实插件入口、真实配置加载、真实策略引擎、真实资格判定与输出校验，只有模型 Provider 与 `approval/request` waterfall 使用替身。`npm test` 共 **223 项通过**（8 个测试文件）。 [复核单元测试](../tests/unit/review.test.ts) · [复核集成测试](../tests/integration/review.test.ts)
 
 **宿主接缝核对**（直接阅读 ASAR 内源码，未运行）：
 

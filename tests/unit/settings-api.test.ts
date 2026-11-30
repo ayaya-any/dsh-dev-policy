@@ -6,12 +6,16 @@
  */
 
 import assert from 'node:assert/strict'
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 
 import {
   SETTINGS_ROUTE_PREFIX,
   applySettingsPatch,
   buildApprovalContext,
+  buildModelCatalog,
   buildSettingsState,
   registerSettingsRoutes,
   validateSettingsPatch,
@@ -26,6 +30,7 @@ function fakeCtx(options: {
   hasEditor?: boolean
   hasEntry?: boolean
   preset?: string
+  llm?: any
   webServerRegister?: (route: any) => () => void
 } = {}) {
   const agents = options.preset === undefined ? [] : [{ session: { id: 's1' } }]
@@ -33,6 +38,7 @@ function fakeCtx(options: {
   if (options.hasEditor !== false) services.configEditor = { edit: async () => {} }
   services.agents = { list: () => agents }
   if (options.preset !== undefined) services.permissionPresets = { current: () => options.preset }
+  if (options.llm !== undefined) services.llm = options.llm
   services.webServer = { register: options.webServerRegister ?? (() => () => {}) }
   return {
     fiber: options.hasEntry === false ? {} : { entry: { id: 'dev-policy' } },
@@ -95,15 +101,52 @@ test('请求体校验：接受部分字段，且只回传出现的键', () => {
     profile: 'windows-build',
     shellTools: 'restrict',
     trustedRoots: ['E:/a', '  E:/b  '],
+    protectedPaths: ['E:/secret/**', '  E:/keys/**  '],
     auditEnabled: false,
+    auditRetentionDays: 7,
+    auditMaxFileBytes: 2 * 1024 * 1024,
+    profileTimeoutMs: 60000,
+    preferOfflineDependencies: true,
   })
   assert.equal(all.ok, true)
   assert.deepEqual(all.ok && all.patch, {
     profile: 'windows-build',
     shellTools: 'restrict',
     trustedRoots: ['E:/a', 'E:/b'],
+    protectedPaths: ['E:/secret/**', 'E:/keys/**'],
     auditEnabled: false,
+    auditRetentionDays: 7,
+    auditMaxFileBytes: 2 * 1024 * 1024,
+    profileTimeoutMs: 60000,
+    preferOfflineDependencies: true,
   })
+})
+
+test('请求体校验：新增数值字段按边界校验，超时不超过当前硬上限', () => {
+  const invalid: Array<[unknown, RegExp]> = [
+    [{ protectedPaths: 'E:/a' }, /受保护路径/],
+    [{ protectedPaths: [''] }, /受保护路径/],
+    [{ auditRetentionDays: 0 }, /审计保留天数/],
+    [{ auditRetentionDays: 3651 }, /审计保留天数/],
+    [{ auditRetentionDays: 1.5 }, /整数/],
+    [{ auditMaxFileBytes: 1024 }, /审计文件上限/],
+    [{ auditMaxFileBytes: 2 * 1024 * 1024 * 1024 }, /审计文件上限/],
+    [{ profileTimeoutMs: 500 }, /默认超时/],
+    [{ profileTimeoutMs: '60000' }, /整数/],
+    [{ preferOfflineDependencies: 'yes' }, /优先离线/],
+  ]
+  for (const [body, pattern] of invalid) {
+    const result = validateSettingsPatch(body)
+    assert.equal(result.ok, false, `应拒绝：${JSON.stringify(body)}`)
+    assert.match(result.ok === false ? result.error : '', pattern)
+  }
+
+  const overCeiling = validateSettingsPatch({ profileTimeoutMs: 700000 }, { maxTimeoutMs: 600000 })
+  assert.equal(overCeiling.ok, false)
+  assert.match(overCeiling.ok === false ? overCeiling.error : '', /硬上限/)
+
+  const atCeiling = validateSettingsPatch({ profileTimeoutMs: 600000 }, { maxTimeoutMs: 600000 })
+  assert.equal(atCeiling.ok, true)
 })
 
 test('请求体校验：未知键被忽略，不会漏进配置', () => {
@@ -171,6 +214,34 @@ test('配置合并：四个字段各自映射到配置里的正确位置', () =>
   assert.equal(merged.audit.enabled, false)
 })
 
+test('配置合并：新增字段写入正确路径，并按预设保存', () => {
+  const row = { profiles: { 'windows-dev': { paths: { build: 'E:/w/build' } } } }
+  const merged = applySettingsPatch(row, {
+    protectedPaths: ['E:/secret/**'],
+    auditRetentionDays: 7,
+    auditMaxFileBytes: 2 * 1024 * 1024,
+    profileTimeoutMs: 60000,
+    preferOfflineDependencies: true,
+  }, 'windows-dev')
+
+  assert.deepEqual(merged.workspace.protectedPaths, ['E:/secret/**'])
+  assert.equal(merged.audit.retentionDays, 7)
+  assert.equal(merged.audit.maxFileBytes, 2 * 1024 * 1024)
+  assert.equal(merged.profiles['windows-dev'].timeoutMs, 60000)
+  assert.equal(merged.profiles['windows-dev'].behavior.preferOfflineDependencies, true)
+  assert.deepEqual(merged.profiles['windows-dev'].paths, { build: 'E:/w/build' }, '同一预设下的其它键必须保留')
+  assert.deepEqual(row.profiles['windows-dev'].paths, { build: 'E:/w/build' }, '入参不得被修改')
+
+  // 同一次保存里改了预设：按预设保存的字段写到新预设。
+  const switched = applySettingsPatch({}, { profile: 'windows-strict', profileTimeoutMs: 90000 })
+  assert.equal(switched.profiles['windows-strict'].timeoutMs, 90000)
+  assert.equal(switched.profiles['windows-dev'], undefined)
+
+  // 没有预设上下文时，按预设保存的字段被跳过，而不是写到错误的预设。
+  const anonymous = applySettingsPatch({}, { profileTimeoutMs: 30000 })
+  assert.equal(anonymous.profiles, undefined)
+})
+
 test('配置合并：损坏的小节被替换成新对象而不是抛错', () => {
   const merged = applySettingsPatch({ policy: 'oops', workspace: null, audit: 42 } as any, {
     shellTools: 'restrict',
@@ -190,8 +261,10 @@ test('状态视图：包含契约要求的全部键', () => {
   const state = buildSettingsState({ ctx: fakeCtx(), runtime: fakeRuntime(), version: '0.3.0', logger })
   for (const key of [
     'ok', 'version', 'policyActive', 'profile', 'profiles', 'shellTools', 'trustedRoots',
-    'auditEnabled', 'auditDirectory', 'writable', 'overridden', 'errors', 'directories',
-    'rules', 'layers', 'configPath',
+    'protectedPaths', 'auditEnabled', 'auditRetentionDays', 'auditMaxFileBytes',
+    'profileTimeoutMs', 'maxTimeoutMs', 'preferOfflineDependencies',
+    'auditDirectory', 'writable', 'overridden', 'errors', 'directories', 'pathTemplates',
+    'rules', 'layers', 'configPath', 'review',
   ]) {
     assert.ok(key in state, `缺少键 ${key}`)
   }
@@ -200,7 +273,74 @@ test('状态视图：包含契约要求的全部键', () => {
   assert.equal(state.auditEnabled, true)
   assert.deepEqual(state.profiles, ['windows-dev', 'windows-strict', 'windows-build'])
   assert.ok(String(state.directories.build).includes('.dsh-work'))
+  assert.equal(state.pathTemplates.build, '${WORKSPACE}/.dsh-work/build', '编辑框保留原始模板文本')
   assert.equal(state.writable, true)
+  // 缺失配置时用与 config/default.yaml 一致的默认值。
+  assert.deepEqual(state.protectedPaths, [])
+  assert.equal(state.auditRetentionDays, 30)
+  assert.equal(state.auditMaxFileBytes, 4 * 1024 * 1024)
+  assert.equal(state.profileTimeoutMs, 120000)
+  assert.equal(state.maxTimeoutMs, 600000)
+  assert.equal(state.preferOfflineDependencies, false)
+})
+
+test('状态视图：数值与偏好字段读取生效配置', () => {
+  const runtime = fakeRuntime({
+    policy: { shellTools: 'ask', maxTimeoutMs: 300000 },
+    audit: { enabled: true, retentionDays: 14, maxFileBytes: 2 * 1024 * 1024 },
+    workspace: { trustedRoots: [], protectedPaths: ['E:/secret/**'] },
+    profiles: {
+      'windows-dev': {
+        timeoutMs: 45000,
+        maxTimeoutMs: 200000,
+        behavior: { preferOfflineDependencies: true },
+        paths: {
+          build: '${WORKSPACE}/.dsh-work/build',
+          cache: '${WORKSPACE}/.dsh-work/cache',
+          temp: '${WORKSPACE}/.dsh-work/tmp',
+          config: '${WORKSPACE}/.dsh-work/config',
+          venv: '${WORKSPACE}/.dsh-work/venv',
+        },
+      },
+    },
+  })
+  const state = buildSettingsState({ ctx: fakeCtx(), runtime, version: '0.3.0', logger })
+  assert.deepEqual(state.protectedPaths, ['E:/secret/**'])
+  assert.equal(state.auditRetentionDays, 14)
+  assert.equal(state.auditMaxFileBytes, 2 * 1024 * 1024)
+  assert.equal(state.profileTimeoutMs, 45000)
+  assert.equal(state.maxTimeoutMs, 200000, '取预设上限与部署上限中较小者')
+  assert.equal(state.preferOfflineDependencies, true)
+})
+
+test('状态视图：新增字段被全局配置覆盖时出现在 overridden 里', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-dev-policy-settings-'))
+  const file = join(dir, 'config.yaml')
+  writeFileSync(file, [
+    'schemaVersion: 1',
+    'profile: windows-dev',
+    'workspace:',
+    '  protectedPaths:',
+    "    - 'E:/secret/**'",
+    'audit:',
+    '  retentionDays: 7',
+    '  maxFileBytes: 1048576',
+    'profiles:',
+    '  windows-dev:',
+    '    timeoutMs: 60000',
+    '    behavior:',
+    '      preferOfflineDependencies: true',
+  ].join('\n'))
+  const runtime = fakeRuntime({ sourcePaths: { global: file } })
+  const state = buildSettingsState({ ctx: fakeCtx(), runtime, version: '0.3.0', logger })
+  assert.deepEqual(state.overridden.sort(), [
+    'auditMaxFileBytes',
+    'auditRetentionDays',
+    'preferOfflineDependencies',
+    'profile',
+    'profileTimeoutMs',
+    'protectedPaths',
+  ])
 })
 
 test('状态视图：没有 configEditor 或没有 profile 行时报告为只读', () => {
@@ -400,4 +540,151 @@ test('审批上下文：不包含环境变量值，只给布尔标记', () => {
   assert.equal(keys.some((key) => key.includes('envvalue') || key === 'env' || key === 'environment'), false)
   const serialised = JSON.stringify(context)
   assert.equal(/PATH=|TOKEN|SECRET|sk-/.test(serialised), false)
+})
+
+/* ------------------------------------------------------------------ */
+/* 可编辑的工作区目录与 AI 复核                                        */
+/* ------------------------------------------------------------------ */
+
+const WORKSPACE_ROOT = 'E:\\Tools\\dsh-dev-policy'
+
+test('目录校验：五个键齐全、非空，且解析后位于工作区内', () => {
+  const valid = {
+    build: '${WORKSPACE}/.dsh-work/build',
+    cache: '${WORKSPACE}/.dsh-work/cache',
+    temp: '${WORKSPACE}/.dsh-work/tmp',
+    config: '${WORKSPACE}/.dsh-work/config',
+    venv: '${WORKSPACE}/.dsh-work/venv',
+  }
+  const context = { workspaceRoot: WORKSPACE_ROOT, dshHome: 'C:\\Users\\admin\\.dsh', userProfile: 'C:\\Users\\admin' }
+
+  const accepted = validateSettingsPatch({ paths: valid }, { pathContext: context })
+  assert.equal(accepted.ok, true)
+  assert.deepEqual(accepted.ok && accepted.patch.paths, valid)
+
+  for (const body of [
+    { paths: 'nope' },
+    { paths: { build: valid.build } },
+    { paths: { ...valid, cache: '  ' } },
+  ]) {
+    assert.equal(validateSettingsPatch(body, { pathContext: context }).ok, false, JSON.stringify(body))
+  }
+
+  const outside = validateSettingsPatch({
+    paths: { ...valid, build: 'C:/outside/build' },
+  }, { pathContext: context })
+  assert.equal(outside.ok, false)
+  assert.match(outside.ok === false ? outside.error : '', /工作区/)
+})
+
+test('复核校验：模式、超时、操作与启用前置条件', () => {
+  const valid = {
+    reviewEnabled: true,
+    reviewMode: 'approve-for-me',
+    reviewProvider: 'deepseek',
+    reviewModel: 'deepseek-chat',
+    reviewTimeoutMs: 15000,
+    reviewOperations: ['git-write'],
+  }
+  assert.equal(validateSettingsPatch(valid).ok, true)
+
+  for (const [body, pattern] of [
+    [{ reviewEnabled: 'yes' }, /布尔/],
+    [{ reviewMode: 'auto' }, /模式/],
+    [{ reviewTimeoutMs: 500 }, /超时/],
+    [{ reviewOperations: ['git-write', 'unknown'] }, /可复核操作/],
+    [{ reviewEnabled: true, reviewMode: 'approve-for-me', reviewOperations: ['git-write'] }, /Provider/],
+    [{ reviewEnabled: true, reviewMode: 'approve-for-me', reviewProvider: 'p', reviewModel: 'm', reviewOperations: [] }, /复核操作/],
+  ] as Array<[any, RegExp]>) {
+    const result = validateSettingsPatch(body)
+    assert.equal(result.ok, false, JSON.stringify(body))
+    assert.match(result.ok === false ? result.error : '', pattern)
+  }
+
+  // 部分更新时，缺失字段用当前生效值补齐。
+  const partial = validateSettingsPatch(
+    { reviewEnabled: true },
+    { review: { enabled: false, mode: 'approve-for-me', provider: 'p', model: 'm', operations: ['git-write'] } },
+  )
+  assert.equal(partial.ok, true)
+  const missingProvider = validateSettingsPatch(
+    { reviewEnabled: true },
+    { review: { enabled: false, mode: 'approve-for-me', provider: '', model: '', operations: [] } },
+  )
+  assert.equal(missingProvider.ok, false)
+})
+
+test('配置合并：目录与复核字段写入正确路径', () => {
+  const merged = applySettingsPatch({}, {
+    paths: {
+      build: '${WORKSPACE}/b', cache: '${WORKSPACE}/c', temp: '${WORKSPACE}/t',
+      config: '${WORKSPACE}/cf', venv: '${WORKSPACE}/v',
+    },
+    reviewEnabled: true,
+    reviewMode: 'approve-for-me',
+    reviewProvider: 'deepseek',
+    reviewModel: 'deepseek-chat',
+    reviewTimeoutMs: 15000,
+    reviewOperations: ['git-write'],
+  }, 'windows-dev')
+
+  assert.deepEqual(merged.profiles['windows-dev'].paths, {
+    build: '${WORKSPACE}/b', cache: '${WORKSPACE}/c', temp: '${WORKSPACE}/t',
+    config: '${WORKSPACE}/cf', venv: '${WORKSPACE}/v',
+  })
+  assert.deepEqual(merged.review, {
+    enabled: true,
+    mode: 'approve-for-me',
+    provider: 'deepseek',
+    model: 'deepseek-chat',
+    timeoutMs: 15000,
+    operations: ['git-write'],
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* 模型目录                                                            */
+/* ------------------------------------------------------------------ */
+
+test('模型目录：从 ctx.llm 读取 Provider 与模型', async () => {
+  const llm = {
+    listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }, { id: 'openai', name: 'OpenAI' }],
+    listModels: async (provider: string) => {
+      if (provider === 'deepseek') {
+        return [
+          { provider: 'deepseek', id: 'deepseek-chat', name: 'DeepSeek Chat' },
+          { provider: 'deepseek', id: 'deepseek-reasoner', name: 'DeepSeek Reasoner' },
+          { provider: 'deepseek', id: 'deepseek-chat', name: '重复项' },
+        ]
+      }
+      throw new Error('offline')
+    },
+  }
+  const catalog = await buildModelCatalog({ ctx: fakeCtx({ llm }), runtime: fakeRuntime(), version: '0.5.0', logger })
+  assert.equal(catalog.available, true)
+  assert.equal(catalog.providers.length, 2)
+  assert.equal(catalog.providers[0].name, 'DeepSeek')
+  assert.deepEqual(catalog.providers[0].models, [
+    { id: 'deepseek-chat', name: 'DeepSeek Chat' },
+    { id: 'deepseek-reasoner', name: 'DeepSeek Reasoner' },
+  ], '重复模型只保留第一次出现的')
+  assert.equal(catalog.providers[1].error, 'offline')
+  assert.deepEqual(catalog.providers[1].models, [], '单个 Provider 失败不影响其它 Provider')
+})
+
+test('模型目录：没有 ctx.llm 或读取超时都退回不可用/报错', async () => {
+  const absent = await buildModelCatalog({ ctx: fakeCtx(), runtime: fakeRuntime(), version: '0.5.0', logger })
+  assert.equal(absent.available, false)
+  assert.deepEqual(absent.providers, [])
+
+  const hanging = {
+    listProviders: () => [{ id: 'slow', name: 'Slow' }],
+    listModels: () => new Promise(() => {}),
+  }
+  const timedOut = await buildModelCatalog(
+    { ctx: fakeCtx({ llm: hanging }), runtime: fakeRuntime(), version: '0.5.0', logger },
+    { timeoutMs: 10 },
+  )
+  assert.equal(timedOut.providers[0].models.length, 0)
+  assert.match(String(timedOut.providers[0].error), /超时/)
 })

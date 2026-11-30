@@ -29,6 +29,12 @@ import { join } from 'node:path'
 import { parseYaml } from '../config/yaml.js'
 import { DEFAULT_PRESET, POLICY_PRESET_KEY, PRESETS } from '../core/contracts.js'
 import { resolveWorkspaceDirs } from '../environment/dirs.js'
+import {
+  REVIEWABLE_OPERATIONS,
+  REVIEW_MODES,
+  REVIEW_TIMEOUT_MAX_MS,
+  REVIEW_TIMEOUT_MIN_MS,
+} from '../review/contracts.js'
 
 /** 设置页面的路由前缀；Host 与浏览器半侧必须使用同一个值。 */
 export const SETTINGS_ROUTE_PREFIX = '/dsh-dev-policy-7342'
@@ -92,12 +98,26 @@ interface SettingsState {
   profiles: string[]
   shellTools: ShellToolsMode
   trustedRoots: string[]
+  /** 额外的受保护路径（只增加保护）。 */
+  protectedPaths: string[]
   auditEnabled: boolean
+  /** 审计保留天数。 */
+  auditRetentionDays: number
+  /** 单个审计文件在轮转前的最大字节数。 */
+  auditMaxFileBytes: number
+  /** 当前预设的 dev_exec 默认超时（毫秒）。 */
+  profileTimeoutMs: number
+  /** 实际生效的单次命令硬上限（预设上限与部署上限中较小者）。 */
+  maxTimeoutMs: number
+  /** 当前预设是否优先离线处理依赖。 */
+  preferOfflineDependencies: boolean
   auditDirectory: string
   writable: boolean
   overridden: string[]
   errors: SettingsConfigError[]
   directories: SettingsDirectories
+  /** 五个目录的原始配置文本（可能包含 `${WORKSPACE}` 等变量）。 */
+  pathTemplates: SettingsDirectories
   rules: number
   layers: string[]
   configPath: string
@@ -177,8 +197,40 @@ const OVERRIDE_PROBES: readonly OverrideProbe[] = [
   { field: 'profile', path: ['profile'] },
   { field: 'shellTools', path: ['policy', 'shellTools'] },
   { field: 'trustedRoots', path: ['workspace', 'trustedRoots'] },
+  { field: 'protectedPaths', path: ['workspace', 'protectedPaths'] },
   { field: 'auditEnabled', path: ['audit', 'enabled'] },
+  { field: 'auditRetentionDays', path: ['audit', 'retentionDays'] },
+  { field: 'auditMaxFileBytes', path: ['audit', 'maxFileBytes'] },
+  { field: 'reviewEnabled', path: ['review', 'enabled'] },
+  { field: 'reviewMode', path: ['review', 'mode'] },
+  { field: 'reviewProvider', path: ['review', 'provider'] },
+  { field: 'reviewModel', path: ['review', 'model'] },
+  { field: 'reviewTimeoutMs', path: ['review', 'timeoutMs'] },
+  { field: 'reviewOperations', path: ['review', 'operations'] },
 ]
+
+/** 设置页数值字段的边界；与 config/default.yaml 的默认值保持一致。 */
+const AUDIT_RETENTION_MIN_DAYS = 1
+const AUDIT_RETENTION_MAX_DAYS = 3650
+const AUDIT_MAX_FILE_MIN_BYTES = 64 * 1024
+const AUDIT_MAX_FILE_MAX_BYTES = 1024 * 1024 * 1024
+const TIMEOUT_MIN_MS = 1_000
+const TIMEOUT_MAX_MS = 86_400_000
+const DEFAULT_AUDIT_RETENTION_DAYS = 30
+const DEFAULT_AUDIT_MAX_FILE_BYTES = 4 * 1024 * 1024
+const DEFAULT_PROFILE_TIMEOUT_MS = 120_000
+const DEFAULT_MAX_TIMEOUT_MS = 600_000
+/** 设置页一次提交的受保护路径上限。 */
+const MAX_PROTECTED_PATHS = 200
+
+/** 五个工作区目录在 `profiles.<preset>.paths` 下的键，以及设置页字段名。 */
+const PATH_PROBES: ReadonlyArray<[string, string]> = Object.freeze([
+  ['build', 'pathBuild'],
+  ['cache', 'pathCache'],
+  ['temp', 'pathTemp'],
+  ['config', 'pathConfig'],
+  ['venv', 'pathVenv'],
+] as Array<[string, string]>)
 
 /* ------------------------------------------------------------------ */
 /* 路由注册                                                            */
@@ -265,6 +317,11 @@ export function buildSettingsState(deps: SettingsRouteDeps): Record<string, any>
   const userProfile = typeof config.userProfile === 'string' ? config.userProfile : ''
   const directories = readDirectories(profileConfig, workspaceRoot, dshHome, userProfile, deps.logger)
   const configPath = resolveConfigPath(config, dshHome)
+  const profileTimeoutMs = positiveIntegerOr(profileConfig.timeoutMs, DEFAULT_PROFILE_TIMEOUT_MS)
+  const maxTimeoutMs = Math.min(
+    positiveIntegerOr(profileConfig.maxTimeoutMs, DEFAULT_MAX_TIMEOUT_MS),
+    positiveIntegerOr(isPlainObject(config.policy) ? config.policy.maxTimeoutMs : undefined, DEFAULT_MAX_TIMEOUT_MS),
+  )
 
   const state: Record<string, any> = {
     ok: true,
@@ -274,12 +331,26 @@ export function buildSettingsState(deps: SettingsRouteDeps): Record<string, any>
     profiles: [...PRESETS],
     shellTools: readShellTools(profileConfig, config),
     trustedRoots: readTrustedRoots(config),
+    protectedPaths: readProtectedPaths(config),
     auditEnabled: readAuditEnabled(config),
+    auditRetentionDays: positiveIntegerOr(
+      isPlainObject(config.audit) ? config.audit.retentionDays : undefined,
+      DEFAULT_AUDIT_RETENTION_DAYS,
+    ),
+    auditMaxFileBytes: positiveIntegerOr(
+      isPlainObject(config.audit) ? config.audit.maxFileBytes : undefined,
+      DEFAULT_AUDIT_MAX_FILE_BYTES,
+    ),
+    profileTimeoutMs,
+    maxTimeoutMs,
+    preferOfflineDependencies: isPlainObject(profileConfig.behavior)
+      && profileConfig.behavior.preferOfflineDependencies === true,
     auditDirectory: typeof deps.runtime?.auditDirectory === 'string' ? deps.runtime.auditDirectory : '',
     writable: detectWritable(deps.ctx),
-    overridden: readOverriddenFields(configPath, deps.logger),
+    overridden: readOverriddenFields(configPath, deps.logger, profile),
     errors: readConfigErrors(deps.runtime),
     directories,
+    pathTemplates: readPathTemplates(profileConfig, directories),
     rules: Array.isArray(config.rules) ? config.rules.length : 0,
     layers: effective.layers,
     configPath,
@@ -295,15 +366,18 @@ export function buildSettingsState(deps: SettingsRouteDeps): Record<string, any>
 /**
  * 校验 `POST /settings` 的请求体。
  *
- * 纯函数：只识别契约里的四个键（`profile`、`shellTools`、`trustedRoots`、
- * `auditEnabled`），允许部分提供，出现即校验，未出现的键不会被写进 patch；其它键
- * 一律忽略，因此不可能借助这个接口往配置里塞入任意字段。
+ * 纯函数：只识别契约里的键（`profile`、`shellTools`、`trustedRoots`、`protectedPaths`、
+ * `auditEnabled`、`auditRetentionDays`、`auditMaxFileBytes`、`profileTimeoutMs`、
+ * `preferOfflineDependencies`），允许部分提供，出现即校验，未出现的键不会被写进 patch；
+ * 其它键一律忽略，因此不可能借助这个接口往配置里塞入任意字段。
  *
  * @param body `JSON.parse` 之后的请求体
+ * @param options 跨字段比较所需的当前生效值（目前是单次命令硬上限）
  * @returns 合法时给出可直接合并的 patch，否则给出一句中文说明
  */
 export function validateSettingsPatch(
   body: unknown,
+  options: ValidateSettingsOptions = {},
 ): { ok: true; patch: Record<string, any> } | { ok: false; error: string } {
   if (!isPlainObject(body)) return { ok: false, error: '请求体必须是 JSON 对象' }
   const patch: Record<string, any> = {}
@@ -345,40 +419,403 @@ export function validateSettingsPatch(
     patch.auditEnabled = body.auditEnabled
   }
 
+  if (body.protectedPaths !== undefined) {
+    const paths = readStringList(body.protectedPaths, '受保护路径', MAX_PROTECTED_PATHS)
+    if (!paths.ok) return { ok: false, error: paths.error }
+    patch.protectedPaths = paths.values
+  }
+
+  if (body.auditRetentionDays !== undefined) {
+    const checked = checkIntegerRange(body.auditRetentionDays, '审计保留天数', AUDIT_RETENTION_MIN_DAYS, AUDIT_RETENTION_MAX_DAYS)
+    if (!checked.ok) return { ok: false, error: checked.error }
+    patch.auditRetentionDays = checked.value
+  }
+
+  if (body.auditMaxFileBytes !== undefined) {
+    const checked = checkIntegerRange(body.auditMaxFileBytes, '审计文件上限', AUDIT_MAX_FILE_MIN_BYTES, AUDIT_MAX_FILE_MAX_BYTES)
+    if (!checked.ok) return { ok: false, error: checked.error }
+    patch.auditMaxFileBytes = checked.value
+  }
+
+  if (body.profileTimeoutMs !== undefined) {
+    const checked = checkIntegerRange(body.profileTimeoutMs, 'dev_exec 默认超时', TIMEOUT_MIN_MS, TIMEOUT_MAX_MS)
+    if (!checked.ok) return { ok: false, error: checked.error }
+    const ceiling = typeof options.maxTimeoutMs === 'number' && Number.isInteger(options.maxTimeoutMs) && options.maxTimeoutMs > 0
+      ? options.maxTimeoutMs
+      : undefined
+    if (ceiling !== undefined && checked.value > ceiling) {
+      return { ok: false, error: `dev_exec 默认超时不得超过当前生效的硬上限 ${ceiling} 毫秒` }
+    }
+    patch.profileTimeoutMs = checked.value
+  }
+
+  if (body.preferOfflineDependencies !== undefined) {
+    if (typeof body.preferOfflineDependencies !== 'boolean') {
+      return { ok: false, error: '“依赖安装优先离线”必须是布尔值' }
+    }
+    patch.preferOfflineDependencies = body.preferOfflineDependencies
+  }
+
+  if (body.paths !== undefined) {
+    const paths = validatePathTemplates(body.paths, options.pathContext)
+    if (!paths.ok) return { ok: false, error: paths.error }
+    patch.paths = paths.values
+  }
+
+  if (body.reviewEnabled !== undefined) {
+    if (typeof body.reviewEnabled !== 'boolean') return { ok: false, error: 'AI 复核开关必须是布尔值' }
+    patch.reviewEnabled = body.reviewEnabled
+  }
+  if (body.reviewMode !== undefined) {
+    if (typeof body.reviewMode !== 'string' || !(REVIEW_MODES as readonly string[]).includes(body.reviewMode)) {
+      return { ok: false, error: 'AI 复核模式必须是 ' + REVIEW_MODES.join(' 或 ') }
+    }
+    patch.reviewMode = body.reviewMode
+  }
+  if (body.reviewProvider !== undefined || body.reviewModel !== undefined) {
+    for (const [key, label] of [['reviewProvider', '复核 Provider'], ['reviewModel', '复核模型']] as const) {
+      if (body[key] === undefined) continue
+      const value = body[key]
+      if (typeof value !== 'string' || value.length > 120) {
+        return { ok: false, error: `${label}必须是不超过 120 个字符的字符串` }
+      }
+      patch[key] = value.trim()
+    }
+  }
+  if (body.reviewTimeoutMs !== undefined) {
+    const checked = checkIntegerRange(body.reviewTimeoutMs, 'AI 复核超时', REVIEW_TIMEOUT_MIN_MS, REVIEW_TIMEOUT_MAX_MS)
+    if (!checked.ok) return { ok: false, error: checked.error }
+    patch.reviewTimeoutMs = checked.value
+  }
+  if (body.reviewOperations !== undefined) {
+    const operations = readReviewOperations(body.reviewOperations)
+    if (!operations.ok) return { ok: false, error: operations.error }
+    patch.reviewOperations = operations.values
+  }
+
+  // 跨字段：启用自动复核必须有 Provider、模型和至少一个可复核操作。
+  const effective = effectiveReview(body, options)
+  if (effective.enabled === true && effective.mode === 'approve-for-me') {
+    if (effective.provider === '' || effective.model === '') {
+      return { ok: false, error: '启用 AI 复核前必须填写 Provider 与模型' }
+    }
+    if (effective.operations.length === 0) {
+      return { ok: false, error: '启用 AI 复核前必须至少选择一个可复核操作' }
+    }
+  }
+
   return { ok: true, patch }
+}
+
+/** 校验 `paths`：五个目录都必须给出、非空，且解析后位于工作区内。 */
+function validatePathTemplates(
+  value: unknown,
+  context: PathValidationContext | undefined,
+): { ok: true; values: Record<string, string> } | { ok: false; error: string } {
+  if (!isPlainObject(value)) return { ok: false, error: '工作区目录必须是映射' }
+  const values: Record<string, string> = {}
+  for (const [key] of PATH_PROBES) {
+    const entry = value[key]
+    if (typeof entry !== 'string' || entry.trim() === '') {
+      return { ok: false, error: `工作区目录 ${key} 必须是非空字符串` }
+    }
+    values[key] = entry.trim()
+  }
+  if (context !== undefined) {
+    try {
+      const dirs = resolveWorkspaceDirs({ paths: values }, {
+        workspaceRoot: context.workspaceRoot,
+        variables: {
+          WORKSPACE: context.workspaceRoot,
+          DSH_HOME: context.dshHome,
+          USERPROFILE: context.userProfile,
+        },
+      })
+      if (dirs.outsideWorkspace.length > 0) {
+        return { ok: false, error: '工作区目录必须位于会话工作区之内：' + dirs.outsideWorkspace.join(', ') }
+      }
+    } catch (error) {
+      return { ok: false, error: '工作区目录无法解析：' + messageOf(error) }
+    }
+  }
+  return { ok: true, values }
+}
+
+/** 校验 `reviewOperations`：只能是固定可复核动作的子集。 */
+function readReviewOperations(
+  value: unknown,
+): { ok: true; values: string[] } | { ok: false; error: string } {
+  if (!Array.isArray(value)) return { ok: false, error: '可复核操作必须是字符串数组' }
+  const values: string[] = []
+  for (const entry of value) {
+    if (typeof entry !== 'string' || !(REVIEWABLE_OPERATIONS as readonly string[]).includes(entry)) {
+      return { ok: false, error: `可复核操作只能是：${REVIEWABLE_OPERATIONS.join('、')}` }
+    }
+    if (!values.includes(entry)) values.push(entry)
+  }
+  return { ok: true, values }
+}
+
+/** 合并 patch 与当前生效值之后的复核配置，用于跨字段校验。 */
+function effectiveReview(
+  body: Record<string, any>,
+  options: ValidateSettingsOptions,
+): { enabled: boolean; mode: string; provider: string; model: string; operations: string[] } {
+  const current = options.review ?? { enabled: false, mode: 'ask-user', provider: '', model: '', operations: [] }
+  const operations = body.reviewOperations === undefined
+    ? current.operations
+    : (Array.isArray(body.reviewOperations) ? body.reviewOperations : [])
+  return {
+    enabled: typeof body.reviewEnabled === 'boolean' ? body.reviewEnabled : current.enabled,
+    mode: typeof body.reviewMode === 'string' ? body.reviewMode : current.mode,
+    provider: typeof body.reviewProvider === 'string' ? body.reviewProvider.trim() : current.provider,
+    model: typeof body.reviewModel === 'string' ? body.reviewModel.trim() : current.model,
+    operations,
+  }
+}
+
+/** `validateSettingsPatch` 的上下文：用于跨字段比较的当前生效值。 */
+interface ValidateSettingsOptions {
+  /** 当前生效的单次命令硬上限（毫秒）。 */
+  maxTimeoutMs?: number
+  /** 解析工作区目录所需的环境事实；缺省时跳过「必须在工作区内」校验。 */
+  pathContext?: PathValidationContext
+  /** 当前生效的复核配置。 */
+  review?: {
+    enabled: boolean
+    mode: string
+    provider: string
+    model: string
+    operations: string[]
+  }
+}
+
+/** 解析工作区目录所需的环境事实。 */
+interface PathValidationContext {
+  workspaceRoot: string
+  dshHome: string
+  userProfile: string
+}
+
+/** 读取一个字符串数组；允许空数组，但每一项都必须是非空字符串。 */
+function readStringList(
+  value: unknown,
+  label: string,
+  maxEntries: number,
+): { ok: true; values: string[] } | { ok: false; error: string } {
+  if (!Array.isArray(value)) return { ok: false, error: `${label}必须是字符串数组` }
+  if (value.length > maxEntries) return { ok: false, error: `${label}最多 ${maxEntries} 项` }
+  const values: string[] = []
+  for (const entry of value) {
+    if (typeof entry !== 'string' || entry.trim() === '') {
+      return { ok: false, error: `${label}的每一项都必须是非空字符串` }
+    }
+    // 保存去掉首尾空白后的值：路径两端的空格几乎总是输入失误。
+    values.push(entry.trim())
+  }
+  return { ok: true, values }
+}
+
+/** 检查一个整数是否落在闭区间内。 */
+function checkIntegerRange(
+  value: unknown,
+  label: string,
+  min: number,
+  max: number,
+): { ok: true; value: number } | { ok: false; error: string } {
+  if (typeof value !== 'number' || !Number.isInteger(value)) {
+    return { ok: false, error: `${label}必须是整数` }
+  }
+  if (value < min || value > max) {
+    return { ok: false, error: `${label}必须在 ${min} 到 ${max} 之间` }
+  }
+  return { ok: true, value }
 }
 
 /**
  * 把 patch 合并进插件行的 `config`。
  *
- * 只覆盖 patch 里出现的键，其余小节与键原样保留；`policy`、`workspace`、`audit`
- * 会先浅拷贝再写入叶子，因此不会修改入参，也不会丢掉同一小节里的其它字段。
+ * 只覆盖 patch 里出现的键，其余小节与键原样保留；嵌套小节先浅拷贝再写入叶子，因此
+ * 不会修改入参，也不会丢掉同一小节里的其它字段。按预设保存的字段写到
+ * `profiles.<activeProfile>`：同一次保存里改了预设时，调用方必须把**新预设**传进来。
  *
  * @param rowConfig 当前插件行的 `config`
  * @param patch 已经通过 {@link validateSettingsPatch} 的改动
+ * @param activeProfile 当前（或本次保存后）生效的预设 id
  * @returns 合并后的新配置
  */
 export function applySettingsPatch(
   rowConfig: Record<string, any>,
   patch: Record<string, any>,
+  activeProfile = '',
 ): Record<string, any> {
-  const next: Record<string, any> = isPlainObject(rowConfig) ? { ...rowConfig } : {}
+  let next: Record<string, any> = isPlainObject(rowConfig) ? { ...rowConfig } : {}
   if (!isPlainObject(patch)) return next
+  const profile = typeof patch.profile === 'string' && patch.profile !== '' ? patch.profile : activeProfile
 
   if (patch.profile !== undefined) {
     next.profile = patch.profile
   }
   if (patch.shellTools !== undefined) {
-    next.policy = withConfigValue(next.policy, 'shellTools', patch.shellTools)
+    next = withNestedValue(next, ['policy', 'shellTools'], patch.shellTools)
   }
   if (patch.trustedRoots !== undefined) {
     const roots = Array.isArray(patch.trustedRoots) ? [...patch.trustedRoots] : patch.trustedRoots
-    next.workspace = withConfigValue(next.workspace, 'trustedRoots', roots)
+    next = withNestedValue(next, ['workspace', 'trustedRoots'], roots)
+  }
+  if (patch.protectedPaths !== undefined) {
+    const paths = Array.isArray(patch.protectedPaths) ? [...patch.protectedPaths] : patch.protectedPaths
+    next = withNestedValue(next, ['workspace', 'protectedPaths'], paths)
   }
   if (patch.auditEnabled !== undefined) {
-    next.audit = withConfigValue(next.audit, 'enabled', patch.auditEnabled)
+    next = withNestedValue(next, ['audit', 'enabled'], patch.auditEnabled)
+  }
+  if (patch.auditRetentionDays !== undefined) {
+    next = withNestedValue(next, ['audit', 'retentionDays'], patch.auditRetentionDays)
+  }
+  if (patch.auditMaxFileBytes !== undefined) {
+    next = withNestedValue(next, ['audit', 'maxFileBytes'], patch.auditMaxFileBytes)
+  }
+  if (patch.profileTimeoutMs !== undefined && profile !== '') {
+    next = withNestedValue(next, ['profiles', profile, 'timeoutMs'], patch.profileTimeoutMs)
+  }
+  if (patch.preferOfflineDependencies !== undefined && profile !== '') {
+    next = withNestedValue(next, ['profiles', profile, 'behavior', 'preferOfflineDependencies'], patch.preferOfflineDependencies)
+  }
+  if (patch.paths !== undefined && profile !== '' && isPlainObject(patch.paths)) {
+    for (const [key] of PATH_PROBES) {
+      if (typeof patch.paths[key] === 'string') {
+        next = withNestedValue(next, ['profiles', profile, 'paths', key], patch.paths[key])
+      }
+    }
+  }
+  if (patch.reviewEnabled !== undefined) next = withNestedValue(next, ['review', 'enabled'], patch.reviewEnabled)
+  if (patch.reviewMode !== undefined) next = withNestedValue(next, ['review', 'mode'], patch.reviewMode)
+  if (patch.reviewProvider !== undefined) next = withNestedValue(next, ['review', 'provider'], patch.reviewProvider)
+  if (patch.reviewModel !== undefined) next = withNestedValue(next, ['review', 'model'], patch.reviewModel)
+  if (patch.reviewTimeoutMs !== undefined) next = withNestedValue(next, ['review', 'timeoutMs'], patch.reviewTimeoutMs)
+  if (patch.reviewOperations !== undefined) {
+    const operations = Array.isArray(patch.reviewOperations) ? [...patch.reviewOperations] : []
+    next = withNestedValue(next, ['review', 'operations'], operations)
   }
   return next
+}
+
+/**
+ * 沿键路径深写一个值，返回新对象；每一层都会浅拷贝，入参不会被修改。
+ */
+function withNestedValue(root: Record<string, any>, path: readonly string[], value: unknown): Record<string, any> {
+  const next: Record<string, any> = { ...root }
+  let cursor = next
+  for (let index = 0; index < path.length - 1; index += 1) {
+    const key = path[index]
+    const existing = cursor[key]
+    const copy: Record<string, any> = isPlainObject(existing) ? { ...existing } : {}
+    cursor[key] = copy
+    cursor = copy
+  }
+  cursor[path[path.length - 1]] = Array.isArray(value) ? [...value] : value
+  return next
+}
+
+/* ------------------------------------------------------------------ */
+/* 模型目录（AI 复核的 Provider / 模型下拉）                            */
+/* ------------------------------------------------------------------ */
+
+/** 模型目录里一个 Provider 的条目。 */
+interface ModelCatalogProvider {
+  id: string
+  name: string
+  models: Array<{ id: string; name: string }>
+  error: string | null
+}
+
+/** `buildModelCatalog` 的选项；`timeoutMs` 用于保护可能访问网络的适配器。 */
+export interface ModelCatalogOptions {
+  timeoutMs?: number
+}
+
+/**
+ * 读当前 DSH 配置的模型列表。
+ *
+ * 数据源是宿主的 `ctx.llm`：只列出已注册的 Provider（`listProviders()`），逐个调用
+ * `listModels(provider)` 取适配器声明的模型目录。任何 Provider 失败只记录在它自己的
+ * `error` 上，不影响其它 Provider；没有 `ctx.llm` 时返回 `available: false`，设置页退回
+ * 手填 Provider / 模型。
+ */
+export async function buildModelCatalog(
+  deps: SettingsRouteDeps,
+  options: ModelCatalogOptions = {},
+): Promise<Record<string, any>> {
+  const llm = getService(deps.ctx, 'llm')
+  if (llm === undefined || typeof llm.listProviders !== 'function') {
+    return { ok: true, available: false, providers: [], error: '当前部署没有组合模型服务（ctx.llm）。' }
+  }
+  let providers: unknown[]
+  try {
+    const listed = llm.listProviders()
+    providers = Array.isArray(listed) ? listed : []
+  } catch (error) {
+    warnSafely(deps.logger, 'dsh-dev-policy: 读取模型服务失败：' + messageOf(error))
+    return { ok: true, available: false, providers: [], error: '读取模型服务失败：' + messageOf(error) }
+  }
+
+  const timeoutMs = typeof options.timeoutMs === 'number' && options.timeoutMs > 0 ? options.timeoutMs : 5000
+  const catalog: ModelCatalogProvider[] = []
+  for (const provider of providers) {
+    if (provider === null || typeof provider !== 'object') continue
+    const record = provider as Record<string, unknown>
+    const id = typeof record.id === 'string' ? record.id : ''
+    if (id === '') continue
+    const entry: ModelCatalogProvider = {
+      id,
+      name: typeof record.name === 'string' && record.name !== '' ? record.name : id,
+      models: [],
+      error: null,
+    }
+    try {
+      const listed = typeof llm.listModels === 'function'
+        ? await withTimeout(Promise.resolve(llm.listModels(id)), timeoutMs)
+        : []
+      if (Array.isArray(listed)) {
+        const seen = new Set<string>()
+        for (const model of listed) {
+          if (model === null || typeof model !== 'object') continue
+          const item = model as Record<string, unknown>
+          const modelId = typeof item.id === 'string' ? item.id : ''
+          if (modelId === '' || seen.has(modelId)) continue
+          seen.add(modelId)
+          entry.models.push({
+            id: modelId,
+            name: typeof item.name === 'string' && item.name !== '' ? item.name : modelId,
+          })
+        }
+      }
+    } catch (error) {
+      entry.error = messageOf(error)
+    }
+    catalog.push(entry)
+  }
+  return { ok: true, available: true, providers: catalog, error: null }
+}
+
+/** 给可能访问网络的模型列表读取加一个上限。 */
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  return new Promise<T>((resolvePromise, rejectPromise) => {
+    const timer = setTimeout(() => rejectPromise(new Error(`读取模型列表超时（${timeoutMs}ms）`)), timeoutMs)
+    const unref = (timer as any).unref
+    if (typeof unref === 'function') unref.call(timer)
+    promise.then(
+      function (value) {
+        clearTimeout(timer)
+        resolvePromise(value)
+      },
+      function (error) {
+        clearTimeout(timer)
+        rejectPromise(error)
+      },
+    )
+  })
 }
 
 /* ------------------------------------------------------------------ */
@@ -407,6 +844,10 @@ function createSettingsHandler(
       if (method === 'GET' && tail === '/approval') {
         const params = new URL(req.url ?? '/', 'http://x').searchParams
         writeJson(res, 200, buildApprovalContext(deps, params.get('callId') ?? '', params.get('sessionId') ?? ''))
+        return
+      }
+      if (method === 'GET' && tail === '/models') {
+        writeJson(res, 200, await buildModelCatalog(deps))
         return
       }
       if (method === 'POST' && tail === '/settings') {
@@ -615,7 +1056,26 @@ async function saveSettings(
     return
   }
 
-  const validated = validateSettingsPatch(parsed)
+  // 先取一次当前生效值：时间上限、工作区目录与复核配置的跨字段校验都要和真实生效值比较。
+  const current = buildSettingsState(deps)
+  const effective = readEffectiveConfig(deps.runtime, process.cwd(), deps.logger)
+  const validated = validateSettingsPatch(parsed, {
+    maxTimeoutMs: typeof current.maxTimeoutMs === 'number' ? current.maxTimeoutMs : undefined,
+    pathContext: {
+      workspaceRoot: process.cwd(),
+      dshHome: typeof effective.config.dshHome === 'string' ? effective.config.dshHome : '',
+      userProfile: typeof effective.config.userProfile === 'string' ? effective.config.userProfile : '',
+    },
+    review: current.review === null || current.review === undefined
+      ? undefined
+      : {
+        enabled: current.review.enabled === true,
+        mode: typeof current.review.mode === 'string' ? current.review.mode : 'ask-user',
+        provider: typeof current.review.provider === 'string' ? current.review.provider : '',
+        model: typeof current.review.model === 'string' ? current.review.model : '',
+        operations: Array.isArray(current.review.operations) ? current.review.operations : [],
+      },
+  })
   if (!validated.ok) {
     writeJson(res, 400, { ok: false, error: validated.error })
     return
@@ -631,8 +1091,12 @@ async function saveSettings(
 
   const entry = deps.ctx?.fiber?.entry
   const editor = getService(deps.ctx, 'configEditor')
+  // 同一次保存里既改预设又改按预设字段时，按“保存后的预设”写入。
+  const activeProfile = typeof validated.patch.profile === 'string' && validated.patch.profile !== ''
+    ? validated.patch.profile
+    : current.profile
   try {
-    await editor.edit(entry, (current: any) => applySettingsPatch(current ?? {}, validated.patch))
+    await editor.edit(entry, (row: any) => applySettingsPatch(row ?? {}, validated.patch, activeProfile))
   } catch (error) {
     writeJson(res, 500, { ok: false, error: '保存失败：' + messageOf(error) })
     return
@@ -642,19 +1106,19 @@ async function saveSettings(
 }
 
 /**
- * 读取请求体，最多 64 KiB。
+ * 读取请求体，默认最多 64 KiB；配置文件保存允许更大的上限。
  *
  * `req` 是 Node 的 `IncomingMessage`：按块收集，最后一次性按 UTF-8 解码，避免在多字节
  * 字符正好被 TCP 分块切开时产生替换字符。
  */
-async function readRequestBody(req: IncomingMessage): Promise<BodyReadResult> {
+async function readRequestBody(req: IncomingMessage, maxBytes: number = MAX_REQUEST_BYTES): Promise<BodyReadResult> {
   const chunks: Buffer[] = []
   let total = 0
   try {
     for await (const chunk of req) {
       const buffer = toBuffer(chunk)
       total += buffer.byteLength
-      if (total > MAX_REQUEST_BYTES) return { ok: false, tooLarge: true, text: '' }
+      if (total > maxBytes) return { ok: false, tooLarge: true, text: '' }
       chunks.push(buffer)
     }
   } catch {
@@ -762,6 +1226,29 @@ function readDirectories(
 }
 
 /**
+ * 取五个目录的原始配置文本；缺失时回退到解析后的绝对路径。
+ *
+ * 编辑框里保留原始文本（例如 `${WORKSPACE}/.dsh-work/build`），用户改动能继续使用变量。
+ */
+function readPathTemplates(
+  profileConfig: Record<string, any>,
+  resolved: SettingsDirectories,
+): SettingsDirectories {
+  const paths = isPlainObject(profileConfig.paths) ? profileConfig.paths as Record<string, unknown> : {}
+  const read = function (key: keyof SettingsDirectories): string {
+    const value = paths[key]
+    return typeof value === 'string' && value.trim() !== '' ? value : resolved[key]
+  }
+  return {
+    build: read('build'),
+    cache: read('cache'),
+    temp: read('temp'),
+    config: read('config'),
+    venv: read('venv'),
+  }
+}
+
+/**
  * 原始 shell 工具的处理方式：预设覆盖优先，其次全局策略，最后是 `ask`。
  */
 function readShellTools(profileConfig: Record<string, any>, config: Record<string, any>): ShellToolsMode {
@@ -778,6 +1265,21 @@ function readTrustedRoots(config: Record<string, any>): string[] {
   const roots = workspace?.trustedRoots
   if (!Array.isArray(roots)) return []
   return roots.filter((root: unknown): root is string => typeof root === 'string' && root.trim() !== '')
+}
+
+/**
+ * 额外的受保护路径：只保留非空字符串。
+ */
+function readProtectedPaths(config: Record<string, any>): string[] {
+  const workspace = isPlainObject(config.workspace) ? config.workspace : undefined
+  const paths = workspace?.protectedPaths
+  if (!Array.isArray(paths)) return []
+  return paths.filter((entry: unknown): entry is string => typeof entry === 'string' && entry.trim() !== '')
+}
+
+/** 取一个正整数；不是正整数时返回回退值。 */
+function positiveIntegerOr(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : fallback
 }
 
 /**
@@ -818,11 +1320,12 @@ function resolveConfigPath(config: Record<string, any>, dshHome: string): string
 /**
  * 读出被全局配置文件覆盖的设置页字段名。
  *
- * 只检查这四个键是否在该文件里**出现**（值是否合法由配置加载器负责）：一旦出现，
+ * 除固定的顶层键外，还要按当前预设检查两个按预设保存的字段（超时与离线偏好）。
+ * 只检查这些键是否在该文件里**出现**（值是否合法由配置加载器负责）：一旦出现，
  * 部署补丁层的同名字段就不会生效，设置页据此提示用户。
  * 文件不存在、读取失败或解析失败时返回空数组，并且只记一条警告。
  */
-function readOverriddenFields(configPath: string, logger: SettingsLogger): string[] {
+function readOverriddenFields(configPath: string, logger: SettingsLogger, profile: string): string[] {
   if (configPath === '') return []
 
   let text: string
@@ -850,6 +1353,16 @@ function readOverriddenFields(configPath: string, logger: SettingsLogger): strin
   const overridden: string[] = []
   for (const probe of OVERRIDE_PROBES) {
     if (hasPath(parsed, probe.path)) overridden.push(probe.field)
+  }
+  // 按预设保存的字段：只有当前预设那一份才算覆盖。
+  if (profile !== '') {
+    if (hasPath(parsed, ['profiles', profile, 'timeoutMs'])) overridden.push('profileTimeoutMs')
+    if (hasPath(parsed, ['profiles', profile, 'behavior', 'preferOfflineDependencies'])) {
+      overridden.push('preferOfflineDependencies')
+    }
+    for (const [key, field] of PATH_PROBES) {
+      if (hasPath(parsed, ['profiles', profile, 'paths', key])) overridden.push(field)
+    }
   }
   return overridden
 }
@@ -924,15 +1437,6 @@ function getService(ctx: any, name: string): any {
   } catch {
     return undefined
   }
-}
-
-/**
- * 往一个小节里写一个键，返回新的小节对象；小节缺失或类型不对时从空映射开始。
- */
-function withConfigValue(section: unknown, key: string, value: unknown): Record<string, any> {
-  const base: Record<string, any> = isPlainObject(section) ? { ...section } : {}
-  base[key] = value
-  return base
 }
 
 /** 判断一个值是否是普通对象（映射），而不是数组、`null` 或类实例。 */

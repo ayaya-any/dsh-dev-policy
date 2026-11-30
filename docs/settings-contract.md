@@ -36,12 +36,19 @@ const ROUTE = mountPrefix() + '/dsh-dev-policy-7342'
   "profiles": ["windows-dev", "windows-strict", "windows-build"],
   "shellTools": "ask",
   "trustedRoots": [],
+  "protectedPaths": [],
   "auditEnabled": true,
+  "auditRetentionDays": 30,
+  "auditMaxFileBytes": 4194304,
+  "profileTimeoutMs": 120000,
+  "maxTimeoutMs": 600000,
+  "preferOfflineDependencies": false,
   "auditDirectory": "C:\\Users\\admin\\.dsh\\dev-policy\\audit",
   "writable": true,
   "overridden": [],
   "errors": [],
   "directories": { "build": "…", "cache": "…", "temp": "…", "config": "…", "venv": "…" },
+  "pathTemplates": { "build": "${WORKSPACE}/.dsh-work/build", "cache": "…", "temp": "…", "config": "…", "venv": "…" },
   "rules": 0,
   "layers": ["bundle-default", "bundle-preset", "bundle-row"],
   "configPath": "C:\\Users\\admin\\.dsh\\dev-policy\\config.yaml",
@@ -74,44 +81,122 @@ const ROUTE = mountPrefix() + '/dsh-dev-policy-7342'
 | `profiles` | string[] | 可选预设全集 |
 | `shellTools` | `'ask' \| 'restrict'` | 原始 shell 工具的处理方式 |
 | `trustedRoots` | string[] | 受信任工作区根目录 |
+| `protectedPaths` | string[] | 额外的受保护路径（glob；只增加保护） |
 | `auditEnabled` | boolean | 审计是否开启 |
+| `auditRetentionDays` | number | 审计保留天数（1–3650） |
+| `auditMaxFileBytes` | number | 单个审计文件轮转阈值（64 KiB–1 GiB） |
+| `profileTimeoutMs` | number | 当前预设的 `dev_exec` 默认超时（毫秒） |
+| `maxTimeoutMs` | number | 实际生效的单次命令硬上限：预设上限与部署上限中较小者（只读） |
+| `preferOfflineDependencies` | boolean | 当前预设是否优先离线处理依赖安装 |
+| `pathTemplates` | object | 五个目录的**原始配置文本**（可含 `${WORKSPACE}`），用于编辑框回填 |
 | `writable` | boolean | 是否可以保存（取决于 `configEditor` 是否组合） |
-| `overridden` | string[] | 被 `${DSH_HOME}/dev-policy/config.yaml` 覆盖、因而设置页写入不生效的字段名（`profile` / `shellTools` / `trustedRoots` / `auditEnabled`） |
+| `overridden` | string[] | 被 `${DSH_HOME}/dev-policy/config.yaml` 覆盖、因而设置页写入不生效的字段名（`profile` / `shellTools` / `trustedRoots` / `protectedPaths` / `auditEnabled` / `auditRetentionDays` / `auditMaxFileBytes` / `profileTimeoutMs` / `preferOfflineDependencies` / `pathBuild`…`pathVenv` / `reviewEnabled`…`reviewOperations`） |
 | `errors` | `{path,message}[]` | 配置诊断 |
-| `directories` | object | `.dsh-work` 下各目录的绝对路径 |
+| `directories` | object | `.dsh-work` 下各目录解析后的绝对路径 |
+| `layers` | string[] | 参与合并的配置层 |
 | `rules` | number | 已配置规则条数 |
-| `review` | object | AI 复核的只读状态与计数（0.5.0 新增） |
+| `review` | object | AI 复核的状态与计数；`enabled` / `mode` / `provider` / `model` / `timeoutMs` / `operations` 是设置页编辑时的当前值 |
 | `review.configured` | boolean | 是否具备生效条件：`enabled` + `approve-for-me` + provider/model + `ctx.llm` 可用 + 配置未降级 |
 | `review.reviewableActions` | string[] | 代码里固定的首批可复核动作（目前只有 `git commit`） |
 | `review.lastSkip` | `{reason,at} \| null` | 最近一次未通过复核资格判定的原因码 |
 | `review.stats` | object | 进程内复核计数；`budgetExhausted` 表示最近一次结算的会话已经耗尽拒绝预算 |
 
-设置页不使用 `review` 之外的字段时可以直接忽略它；`POST /settings` **不接受**任何 `review`
-字段（复核资格属于可信配置，不能从这个接口放宽）。
+设置页不使用 `review` 之外的字段时可以直接忽略它；`review` 的可编辑值仍通过下面的
+`POST /settings` 写入受信任的部署补丁层，资格判定与失败回落逻辑不变。
+
+## `GET {ROUTE}/models`
+
+只读返回**当前 DSH 配置的模型列表**，数据源是宿主的 `ctx.llm`：`listProviders()` 给出已注册的
+Provider，再逐个调用 `listModels(provider)` 取适配器声明的模型目录。
+
+```json
+{
+  "ok": true,
+  "available": true,
+  "error": null,
+  "providers": [
+    {
+      "id": "deepseek",
+      "name": "DeepSeek",
+      "models": [
+        { "id": "deepseek-chat", "name": "DeepSeek Chat" },
+        { "id": "deepseek-reasoner", "name": "DeepSeek Reasoner" }
+      ],
+      "error": null
+    }
+  ]
+}
+```
+
+- 没有组合 `ctx.llm` 时 `available: false`、`providers: []`，并带一条 `error`；设置页退回手填。
+- 单个 Provider 读取失败或超过 5 秒超时，只写在该条目的 `error` 上，不影响其它 Provider。
+- 模型按 Provider 返回顺序去重；`name` 缺失时回退到 `id`。
 
 ## `POST {ROUTE}/settings`
 
-请求体 `application/json`，只接受这四个键，允许部分提供：
+请求体 `application/json`，只接受下面这些键，允许部分提供；未出现的键保持原值：
 
 ```json
-{ "profile": "windows-strict", "shellTools": "restrict", "trustedRoots": ["E:/x"], "auditEnabled": false }
+{
+  "profile": "windows-strict",
+  "shellTools": "restrict",
+  "trustedRoots": ["E:/x"],
+  "protectedPaths": ["E:/secret/**"],
+  "auditEnabled": false,
+  "auditRetentionDays": 14,
+  "auditMaxFileBytes": 2097152,
+  "profileTimeoutMs": 60000,
+  "preferOfflineDependencies": true,
+  "paths": {
+    "build": "${WORKSPACE}/.dsh-work/build",
+    "cache": "${WORKSPACE}/.dsh-work/cache",
+    "temp": "${WORKSPACE}/.dsh-work/tmp",
+    "config": "${WORKSPACE}/.dsh-work/config",
+    "venv": "${WORKSPACE}/.dsh-work/venv"
+  },
+  "reviewEnabled": true,
+  "reviewMode": "approve-for-me",
+  "reviewProvider": "deepseek",
+  "reviewModel": "deepseek-chat",
+  "reviewTimeoutMs": 15000,
+  "reviewOperations": ["git-write"]
+}
 ```
 
 Host 行为：
 
-1. 逐键校验：`profile` ∈ 三个预设；`shellTools` ∈ `ask|restrict`；`trustedRoots` 是字符串数组且每项非空；
-   `auditEnabled` 是布尔。任一项非法 → `400 { "ok": false, "error": "<中文说明>" }`。
+1. 逐键校验，任一项非法 → `400 { "ok": false, "error": "<中文说明>" }`：
+   - `profile` ∈ 三个预设；`shellTools` ∈ `ask|restrict`；
+   - `trustedRoots` / `protectedPaths` 是字符串数组，每项非空（`protectedPaths` 最多 200 项）；
+   - `auditEnabled` / `preferOfflineDependencies` / `reviewEnabled` 是布尔；
+   - `auditRetentionDays` 是 1–3650 的整数；`auditMaxFileBytes` 是 64 KiB–1 GiB 的整数；
+   - `profileTimeoutMs` 是 1000–86400000 的整数，且不得超过当前生效的 `maxTimeoutMs`；
+   - `paths` 必须包含五个键，每个都是非空字符串，且解析后位于当前工作区之内；
+   - `reviewMode` ∈ `ask-user|approve-for-me`；`reviewProvider` / `reviewModel` 为最长 120 字符的字符串；
+     `reviewTimeoutMs` 是 1000–120000 的整数；`reviewOperations` 是 `git-write` 的子集；
+   - 跨字段：`reviewEnabled=true` 且 `reviewMode=approve-for-me` 时，Provider、模型与至少一个
+     可复核操作都不能为空。
 2. `writable === false`（没有 `configEditor` 或 `ctx.fiber.entry` 缺失）→ `409 { "ok": false, "error": "当前部署无法保存设置…" }`。
 3. 保存：把上述值写进**本插件行的 `config`**（部署补丁层），再用 `configEditor.edit(entry, current => next)`：
    - `profile` → `config.profile`
    - `shellTools` → `config.policy.shellTools`
    - `trustedRoots` → `config.workspace.trustedRoots`
+   - `protectedPaths` → `config.workspace.protectedPaths`
    - `auditEnabled` → `config.audit.enabled`
+   - `auditRetentionDays` → `config.audit.retentionDays`
+   - `auditMaxFileBytes` → `config.audit.maxFileBytes`
+   - `profileTimeoutMs` → `config.profiles.<profile>.timeoutMs`
+   - `preferOfflineDependencies` → `config.profiles.<profile>.behavior.preferOfflineDependencies`
+   - `paths.<key>` → `config.profiles.<profile>.paths.<key>`
+   - `reviewEnabled` / `reviewMode` / `reviewProvider` / `reviewModel` / `reviewTimeoutMs` / `reviewOperations`
+     → `config.review.enabled` / `mode` / `provider` / `model` / `timeoutMs` / `operations`
+   `<profile>` 是**本次保存后**生效的预设：同一次请求里给了 `profile` 就写新预设，否则写当前预设。
    只覆盖请求里出现的键，其余原样保留。
 4. 成功 → `200 { "ok": true, "state": { …与 GET /state 同构… } }`。
 5. `edit()` 抛错 → `500 { "ok": false, "error": "保存失败：<消息>" }`，不要吞掉原因。
 
-保存会让 Host 重新挂载本插件（配置行变更），这是宿主行为，不需要补偿。
+保存会让 Host 重新挂载本插件（配置行变更），这是宿主行为，不需要补偿；审计保留天数与轮转大小
+在重新挂载后生效。工作区目录与 AI 复核在重新挂载后按新配置生效。
 
 ## `GET {ROUTE}/approval?callId=…&sessionId=…`
 
@@ -174,11 +259,27 @@ Host 行为：
   同一个组件，用 `ctx.slots.inject(<slot>, () => ctx.slots.register(opts, Component))`，外面用 `ctx.effect` 包住。
 - 页面内容（全中文，带 `en`/`zh` 两套字典，默认中文）：
   1. 标题「开发策略」，副标题「设置由 dsh-dev-policy 插件提供」。
-  2. 状态行：是否接管（`policyActive`）、生效预设、规则条数、审计目录。
-  3. 四个控件：预设（下拉）、原始 shell 工具（下拉 ask/restrict）、受信任工作区（多行文本，每行一个路径）、审计（开关）。
-  4. 「保存」按钮：POST 成功后用返回的 `state` 刷新本地状态；失败显示红色提示，不丢用户输入。
-  5. 只读提示：`writable === false` 时禁用保存并说明原因；`overridden` 非空时列出「被 config.yaml 覆盖」的字段。
-  6. 底部说明：只有在输入框下方的权限菜单里选中「开发策略审查」时，本插件才会审查工具调用。
+  2. 状态卡：是否接管（`policyActive`）、生效预设、规则条数、审计目录；被覆盖字段与只读原因。
+  3. 运行信息卡（只读）：`layers` 配置分层与 `errors` 配置诊断。
+  4. AI 复核卡（可编辑）：启用开关、模式（ask-user/approve-for-me）、Provider、模型、超时（1–120 秒）、
+     可复核操作（目前只有「复核 git commit」）；Provider / 模型优先使用 `/models` 返回的 DSH 模型目录
+     渲染下拉，当前值不在目录中时仍保留为选项；`/models` 不可用时退回文本框。底部以只读小字显示生效状态、
+     提示词版本、在册请求、最近未通过原因与复核计数。
+  5. 工作区目录卡（可编辑）：`pathTemplates` 回填 build/cache/temp/config/venv 五个路径；
+     保存时 Host 校验它们位于当前工作区之内。
+  6. 主表单：预设（下拉）、原始 shell 工具（下拉 ask/restrict）、受信任工作区（多行文本）、
+     受保护路径（多行文本）、`dev_exec` 默认超时（数字，毫秒，不得超过 `maxTimeoutMs`）、
+     依赖优先离线（圆头开关）、审计（圆头开关）、审计保留天数（数字）、审计文件上限（数字，MiB）。
+  7. 每个设置项的标题后有一个 `?` 徽标：悬停、键盘聚焦或点击时显示 tooltip；tooltip 使用
+     `--dsw-alias-tooltip-bg` / `--dsw-alias-tooltip-label` 与 `--dsw-radius-md`，不引入组件库。
+  8. 底部「高级设置」可展开区块：只展示 `configPath`（全局配置文件路径）与一句说明；不在页面内
+     编辑或打开该文件。
+  9. 「保存」按钮：先在客户端校验数值与复核前置条件，再 POST；成功后用返回的 `state` 刷新本地状态；
+     失败显示红色提示，不丢用户输入。
+  10. 只读提示：`writable === false` 时禁用保存并说明原因；`overridden` 非空时列出「被 config.yaml 覆盖」的字段。
+  11. 底部说明：只有在输入框下方的权限菜单里选中「开发策略审查」时，本插件才会审查工具调用。
+- 开关样式与 DSH 内置一致：**圆头胶囊**轨道（`border-radius: 999` + `corner-shape: round`）与正圆滑块；
+  颜色只用 `--dsw-alias-*` token（关闭态 `state-idle-primary`，打开态 `brand-primary`，滑块 `switch-thumb`）。
 - 样式：只用 `var(--dsw-alias-*)` 之类的主题 token，不用字面色值（图标类美术除外）；不 import 任何 DSH 客户端包。
 - 首屏取数放在 `React.useEffect`，组件在 render 阶段必须纯且不会抛错；异步错误进 `error` 状态。
 

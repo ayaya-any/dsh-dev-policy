@@ -49,12 +49,28 @@ interface DevPolicyProps {
   close?: () => void
 }
 
-/** 表单草稿。受信任工作区在输入框里是「一行一个绝对路径」的原始文本。 */
+/** 表单草稿。路径类字段在输入框里是「一行一个」的原始文本，数值字段是输入框文本。 */
 interface DevPolicyDraft {
   profile: string
   shellTools: string
   trustedRoots: string
+  protectedPaths: string
   auditEnabled: boolean
+  auditRetentionDays: string
+  auditMaxFileBytesMiB: string
+  profileTimeoutMs: string
+  preferOfflineDependencies: boolean
+  pathBuild: string
+  pathCache: string
+  pathTemp: string
+  pathConfig: string
+  pathVenv: string
+  reviewEnabled: boolean
+  reviewMode: string
+  reviewProvider: string
+  reviewModel: string
+  reviewTimeoutMs: string
+  reviewGitCommit: boolean
 }
 
 /** 语言包字典。 */
@@ -264,7 +280,80 @@ window.__ModuleLoader__.load({
         shellToolsRestrict: '对 Agent 隐藏',
         trustedRoots: '受信任工作区',
         trustedRootsHint: '一行一个绝对路径；受信任工作区里的构建会自动放行。',
+        protectedPaths: '受保护路径',
+        protectedPathsHint: '一行一个路径或通配模式（支持 * 与 **）；命中这些路径的调用会被拒绝。',
         audit: '审计',
+        auditRetention: '审计保留天数',
+        auditRetentionHint: '超过该天数的审计文件会被清理；范围 1–3650。',
+        auditMaxFile: '审计文件上限（MiB）',
+        auditMaxFileHint: '单个审计文件达到该大小时轮转；范围 1–1024 MiB。',
+        timeout: 'dev_exec 默认超时（毫秒）',
+        timeoutHint: '默认命令超时；不得超过当前硬上限 {max} 毫秒。',
+        preferOffline: '依赖安装优先离线',
+        preferOfflineHint: '开启后，需要联网的依赖安装会要求确认。',
+        directories: '工作区目录',
+        layers: '配置分层',
+        diagnostics: '配置诊断',
+        diagnosticsNone: '无错误',
+        reviewTitle: 'AI 复核',
+        reviewEnabled: '已启用',
+        reviewDisabled: '未启用（人工审批）',
+        reviewEffective: '已生效',
+        reviewConfiguredButUnavailable: '已启用但未生效',
+        reviewMode: '模式',
+        reviewProvider: 'Provider',
+        reviewModel: '模型',
+        reviewTimeout: '单次推理超时',
+        reviewOperations: '可复核操作',
+        reviewOperationsEmpty: '（无）',
+        reviewPending: '在册请求',
+        reviewLastSkip: '最近未通过',
+        reviewStats: '复核计数',
+        reviewReviews: '推理',
+        reviewApproved: '批准',
+        reviewDenied: '拒绝',
+        reviewHuman: '人工',
+        reviewFailures: '失败',
+        reviewReused: '复用',
+        reviewPromptVersion: '提示词版本',
+        numberInvalid: '{field}的输入不合法',
+        helpPreset: '决定构建、测试、Git 与依赖操作的默认放行范围。',
+        helpShellTools: 'ask：原始 shell 命令也需要确认；restrict：对 Agent 隐藏原始 shell，强制使用 dev_exec。',
+        helpTrustedRoots: '这些目录里的构建与测试可以免确认；每行一个绝对路径。',
+        helpProtectedPaths: '命中这些路径或 glob 的读写一律拒绝；每行一条，在内置保护之外追加。',
+        helpTimeout: 'dev_exec 未指定 timeoutMs 时使用的默认值，不得超过硬上限。',
+        helpPreferOffline: '开启后，需要联网的依赖安装会要求确认。',
+        helpAudit: '是否把决策与结果写入 JSONL 审计文件。',
+        helpAuditRetention: '超过该天数的审计文件会被清理。',
+        helpAuditMaxFile: '单个审计文件达到该大小时轮转。',
+        pathsTitle: '工作区目录',
+        helpPaths: '构建、缓存、临时、工具配置与虚拟环境目录；必须位于当前工作区之内，可用 ${WORKSPACE}。',
+        pathsHint: '目录必须位于当前工作区之内；支持 ${WORKSPACE} 变量。',
+        pathsRequired: '五个工作区目录都必须填写。',
+        helpPathBuild: '构建产物目录（编译输出、target、out 等）。',
+        helpPathCache: '工具缓存目录（Cargo、npm、pip、ccache 等）。',
+        helpPathTemp: '命令临时目录；dev_exec 会把它设为子进程的临时目录。',
+        helpPathConfig: '随工作区保存的工具配置目录。',
+        helpPathVenv: 'Python 虚拟环境目录。',
+        reviewEnable: '启用 AI 复核',
+        helpReview: '只对固定的少数动作做一次结构化复核；任何不确定、超时或出错都会回落人工审批。',
+        helpReviewEnable: '开启后仍需满足模式、Provider、模型与可复核操作才会生效。',
+        reviewEnableHint: '启用前请先用目标模型评测；复核只在资格、事实与沙箱都成立时自动批准。',
+        helpReviewMode: 'ask-user 全部交给人工；approve-for-me 把合格请求先交给 Reviewer。',
+        helpReviewProvider: '复核使用的 Provider 路由键，例如 deepseek。',
+        modelsUnavailable: '模型列表不可用，请手动填写',
+        modelListEmpty: '该 Provider 没有可用的模型',
+        helpReviewModel: '复核使用的模型标识；模型需要能稳定返回约定的 JSON。',
+        helpReviewTimeout: '单次推理超时（1–120 秒）；超时后转人工。',
+        helpReviewOperations: '目前只能复核 git commit（git-write）；其它动作保留人工审批。',
+        reviewGitCommit: '复核 git commit',
+        reviewOperationsHint: '允许 AI 复核 `git commit`（操作 git-write）',
+        reviewNeedsRoute: '启用自动复核前必须填写 Provider 与模型。',
+        reviewNeedsOperation: '启用自动复核前必须至少选择一个可复核操作。',
+        advancedTitle: '高级设置',
+        configPathLabel: '全局配置文件路径',
+        helpConfigPath: '该 YAML 是可信层，优先级高于上方表单；同名项会覆盖表单写入的值。',
+        advancedHint: '需要批量修改规则或复核动作时，可直接编辑该文件；保存页面的结构化设置不会写入它。',
         save: '保存',
         saving: '保存中…',
         saved: '已保存',
@@ -371,7 +460,80 @@ window.__ModuleLoader__.load({
         shellToolsRestrict: 'Hide from agent',
         trustedRoots: 'Trusted workspaces',
         trustedRootsHint: 'One absolute path per line; builds inside trusted workspaces are auto-approved.',
+        protectedPaths: 'Protected paths',
+        protectedPathsHint: 'One path or glob per line (supports * and **); calls touching them are refused.',
         audit: 'Audit',
+        auditRetention: 'Audit retention (days)',
+        auditRetentionHint: 'Audit files older than this are removed; range 1–3650.',
+        auditMaxFile: 'Audit file limit (MiB)',
+        auditMaxFileHint: 'An audit file rotates when it reaches this size; range 1–1024 MiB.',
+        timeout: 'dev_exec default timeout (ms)',
+        timeoutHint: 'Default command timeout; must not exceed the effective ceiling of {max} ms.',
+        preferOffline: 'Prefer offline dependency installs',
+        preferOfflineHint: 'When on, dependency installs that need the network require approval.',
+        directories: 'Workspace directories',
+        layers: 'Configuration layers',
+        diagnostics: 'Configuration diagnostics',
+        diagnosticsNone: 'No errors',
+        reviewTitle: 'AI review',
+        reviewEnabled: 'Enabled',
+        reviewDisabled: 'Not enabled (human approval)',
+        reviewEffective: 'In effect',
+        reviewConfiguredButUnavailable: 'Enabled but not in effect',
+        reviewMode: 'Mode',
+        reviewProvider: 'Provider',
+        reviewModel: 'Model',
+        reviewTimeout: 'Per-review timeout',
+        reviewOperations: 'Reviewable operations',
+        reviewOperationsEmpty: '(none)',
+        reviewPending: 'Pending requests',
+        reviewLastSkip: 'Last skipped',
+        reviewStats: 'Review counters',
+        reviewReviews: 'Reviews',
+        reviewApproved: 'Approved',
+        reviewDenied: 'Denied',
+        reviewHuman: 'Human',
+        reviewFailures: 'Failures',
+        reviewReused: 'Reused',
+        reviewPromptVersion: 'Prompt version',
+        numberInvalid: '{field} is not a valid number',
+        helpPreset: 'Selects the default allow/ask range for builds, tests, Git and dependencies.',
+        helpShellTools: 'ask: raw shell commands also require approval; restrict: hide raw shell and require dev_exec.',
+        helpTrustedRoots: 'Builds and tests inside these absolute paths run without confirmation; one per line.',
+        helpProtectedPaths: 'Reads and writes matching these paths or globs are refused; one per line.',
+        helpTimeout: 'Default dev_exec timeout when the call omits timeoutMs; must stay under the hard ceiling.',
+        helpPreferOffline: 'When on, dependency installs that need the network require approval.',
+        helpAudit: 'Whether decisions and results are written to the JSONL audit log.',
+        helpAuditRetention: 'Audit files older than this are removed.',
+        helpAuditMaxFile: 'An audit file rotates when it reaches this size.',
+        pathsTitle: 'Workspace directories',
+        helpPaths: 'Build, cache, temp, tool-config and virtualenv directories; they must stay inside the workspace. ${WORKSPACE} is supported.',
+        pathsHint: 'Directories must stay inside the current workspace; ${WORKSPACE} is supported.',
+        pathsRequired: 'All five workspace directories are required.',
+        helpPathBuild: 'Build output directory (target, out, compiled artifacts).',
+        helpPathCache: 'Tool cache directory (Cargo, npm, pip, ccache, ...).',
+        helpPathTemp: 'Temporary directory; dev_exec uses it for child processes.',
+        helpPathConfig: 'Tool configuration kept with the workspace.',
+        helpPathVenv: 'Python virtual environment directory.',
+        reviewEnable: 'Enable AI review',
+        helpReview: 'Performs one structured review for a small fixed set of actions; any doubt, timeout or error falls back to human approval.',
+        helpReviewEnable: 'Still requires a mode, provider, model and at least one reviewable operation.',
+        reviewEnableHint: 'Evaluate the target model first; auto-approval only happens when eligibility, facts and sandbox all hold.',
+        helpReviewMode: 'ask-user sends everything to a human; approve-for-me hands eligible requests to the reviewer first.',
+        helpReviewProvider: 'Provider route key used for review, for example deepseek.',
+        modelsUnavailable: 'Model list unavailable; enter the provider manually',
+        modelListEmpty: 'This provider has no available models',
+        helpReviewModel: 'Model identifier used for review; it must reliably return the agreed JSON.',
+        helpReviewTimeout: 'Per-review timeout (1–120 s); on timeout the request goes to a human.',
+        helpReviewOperations: 'Only git commit (git-write) can be reviewed for now; other actions keep human approval.',
+        reviewGitCommit: 'Review git commit',
+        reviewOperationsHint: 'Let AI review `git commit` (operation git-write)',
+        reviewNeedsRoute: 'A provider and model are required before enabling automatic review.',
+        reviewNeedsOperation: 'At least one reviewable operation is required before enabling automatic review.',
+        advancedTitle: 'Advanced settings',
+        configPathLabel: 'Global configuration file',
+        helpConfigPath: 'This YAML is the trusted layer and outranks the form above; keys here override form values.',
+        advancedHint: 'Edit this file directly for batches of rules or review actions; saving the form does not write it.',
         save: 'Save',
         saving: 'Saving…',
         saved: 'Saved',
@@ -563,16 +725,72 @@ window.__ModuleLoader__.load({
       return roots
     }
 
+    /** 把 state 里的数字变成输入框文本；缺失或非法时返回空串。 */
+    function numberText(value: any): string {
+      return typeof value === 'number' && Number.isFinite(value) && value > 0 ? String(value) : ''
+    }
+
+    /** 把字节数换成 MiB 文本（最多两位小数，去掉尾随 0）。 */
+    function mibText(value: any): string {
+      if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return ''
+      const mib: number = value / (1024 * 1024)
+      return String(Math.round(mib * 100) / 100)
+    }
+
+    /** 解析一个正整数输入；不是正整数时返回 `null`。 */
+    function parsePositiveInteger(raw: any): number | null {
+      const text: string = typeof raw === 'string' ? raw.trim() : ''
+      if (text === '') return null
+      const value: number = Number(text)
+      return Number.isInteger(value) && value > 0 ? value : null
+    }
+
+    /** 解析一个正数输入（允许小数）；不是正数时返回 `null`。 */
+    function parsePositiveNumber(raw: any): number | null {
+      const text: string = typeof raw === 'string' ? raw.trim() : ''
+      if (text === '') return null
+      const value: number = Number(text)
+      return Number.isFinite(value) && value > 0 ? value : null
+    }
+
     /** 用 `state` 生成表单草稿；字段缺失时给出契约里的默认值。 */
     function draftOf(state: any): DevPolicyDraft {
       const source: any = state !== null && state !== undefined && typeof state === 'object' ? state : {}
       const presets: string[] = profileOptions(source)
       const profile: string = typeof source.profile === 'string' && source.profile !== '' ? source.profile : presets[0]
+      const templates: any = source.pathTemplates !== null && source.pathTemplates !== undefined && typeof source.pathTemplates === 'object'
+        ? source.pathTemplates
+        : {}
+      const review: any = source.review !== null && source.review !== undefined && typeof source.review === 'object'
+        ? source.review
+        : {}
+      const pathText = function (key: string): string {
+        return typeof templates[key] === 'string' ? templates[key] : ''
+      }
+      const operations: string[] = Array.isArray(review.operations)
+        ? review.operations.filter(function (entry: any): boolean { return typeof entry === 'string' })
+        : []
       return {
         profile: profile,
         shellTools: source.shellTools === 'restrict' ? 'restrict' : 'ask',
         trustedRoots: trustedRootsText(source.trustedRoots),
+        protectedPaths: trustedRootsText(source.protectedPaths),
         auditEnabled: source.auditEnabled !== false,
+        auditRetentionDays: numberText(source.auditRetentionDays),
+        auditMaxFileBytesMiB: mibText(source.auditMaxFileBytes),
+        profileTimeoutMs: numberText(source.profileTimeoutMs),
+        preferOfflineDependencies: source.preferOfflineDependencies === true,
+        pathBuild: pathText('build'),
+        pathCache: pathText('cache'),
+        pathTemp: pathText('temp'),
+        pathConfig: pathText('config'),
+        pathVenv: pathText('venv'),
+        reviewEnabled: review.enabled === true,
+        reviewMode: review.mode === 'approve-for-me' ? 'approve-for-me' : 'ask-user',
+        reviewProvider: typeof review.provider === 'string' ? review.provider : '',
+        reviewModel: typeof review.model === 'string' ? review.model : '',
+        reviewTimeoutMs: numberText(review.timeoutMs),
+        reviewGitCommit: operations.includes('git-write'),
       }
     }
 
@@ -591,7 +809,23 @@ window.__ModuleLoader__.load({
       if (field === 'profile') return tr('preset')
       if (field === 'shellTools') return tr('shellTools')
       if (field === 'trustedRoots') return tr('trustedRoots')
+      if (field === 'protectedPaths') return tr('protectedPaths')
       if (field === 'auditEnabled') return tr('audit')
+      if (field === 'auditRetentionDays') return tr('auditRetention')
+      if (field === 'auditMaxFileBytes') return tr('auditMaxFile')
+      if (field === 'profileTimeoutMs') return tr('timeout')
+      if (field === 'preferOfflineDependencies') return tr('preferOffline')
+      if (field === 'pathBuild') return 'build'
+      if (field === 'pathCache') return 'cache'
+      if (field === 'pathTemp') return 'temp'
+      if (field === 'pathConfig') return 'config'
+      if (field === 'pathVenv') return 'venv'
+      if (field === 'reviewEnabled') return tr('reviewEnable')
+      if (field === 'reviewMode') return tr('reviewMode')
+      if (field === 'reviewProvider') return tr('reviewProvider')
+      if (field === 'reviewModel') return tr('reviewModel')
+      if (field === 'reviewTimeoutMs') return tr('reviewTimeout')
+      if (field === 'reviewOperations') return tr('reviewOperations')
       return field
     }
 
@@ -807,6 +1041,70 @@ window.__ModuleLoader__.load({
       color: 'var(--dsw-alias-label-tertiary)',
     }
 
+    /** 标题行：标题 + `?` 徽标；tooltip 以它为定位基准。 */
+    const FIELD_LABEL_ROW_STYLE: any = {
+      position: 'relative',
+      display: 'inline-flex',
+      alignItems: 'center',
+      gap: 6,
+      minWidth: 0,
+    }
+
+    /** DSH 风格的 `?` 圆形徽标。 */
+    const HELP_BADGE_STYLE: any = {
+      display: 'inline-flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      flex: 'none',
+      width: 14,
+      height: 14,
+      border: '1px solid var(--dsw-alias-border-l2)',
+      borderRadius: '50%',
+      cornerShape: 'round',
+      color: 'var(--dsw-alias-label-tertiary)',
+      fontSize: 10,
+      lineHeight: 1,
+      cursor: 'help',
+      userSelect: 'none',
+      background: 'transparent',
+      padding: 0,
+      fontFamily: 'inherit',
+    }
+
+    /** tooltip：沿用 DSH 的 tooltip token，出现在标题下方。 */
+    const TOOLTIP_STYLE: any = {
+      position: 'absolute',
+      top: '100%',
+      left: 0,
+      marginTop: 6,
+      zIndex: 20,
+      maxWidth: 280,
+      padding: '6px 8px',
+      borderRadius: 'var(--dsw-radius-md)',
+      background: 'var(--dsw-alias-tooltip-bg)',
+      color: 'var(--dsw-alias-tooltip-label)',
+      fontSize: 12,
+      lineHeight: '18px',
+      whiteSpace: 'normal',
+      pointerEvents: 'none',
+    }
+
+    /** 底部高级设置的展开按钮。 */
+    const ADVANCED_TOGGLE_STYLE: any = {
+      display: 'flex',
+      alignItems: 'center',
+      gap: 6,
+      padding: 0,
+      border: 'none',
+      background: 'transparent',
+      color: 'var(--dsw-alias-label-primary)',
+      fontFamily: 'inherit',
+      fontSize: 13,
+      fontWeight: 500,
+      cursor: 'pointer',
+      textAlign: 'left',
+    }
+
     const FIELD_BLOCK_STYLE: any = {
       display: 'grid',
       gap: 6,
@@ -880,17 +1178,24 @@ window.__ModuleLoader__.load({
       cursor: 'pointer',
     }
 
-    /** 自绘开关的轨道：与输入框同高。 */
+    /**
+     * 自绘开关的轨道：DSH 内置的圆头样式。
+     *
+     * 形状是整圆胶囊：`border-radius` 取一个远大于高度的值，并用 `corner-shape: round`
+     * 退出主题统一的超椭圆圆角（否则胶囊两端会被压成方头）。颜色只用主题 token：
+     * 关闭态用 idle 态，打开态用品牌主色。
+     */
     function switchTrackStyle(on: boolean, disabled: boolean): any {
       return {
         position: 'relative',
         flex: 'none',
-        width: 48,
-        height: 32,
+        width: 36,
+        height: 20,
         padding: 0,
-        border: '1px solid ' + (on ? 'var(--dsw-alias-button-primary-fill)' : 'var(--dsw-alias-border-l1)'),
-        borderRadius: 'var(--dsw-radius-md)',
-        background: on ? 'var(--dsw-alias-button-primary-fill)' : 'var(--dsw-alias-bg-layer-3)',
+        border: 'none',
+        borderRadius: 999,
+        cornerShape: 'round',
+        background: on ? 'var(--dsw-alias-brand-primary)' : 'var(--dsw-alias-state-idle-primary)',
         cursor: disabled ? 'not-allowed' : 'pointer',
         opacity: disabled ? 0.5 : 1,
         boxSizing: 'border-box',
@@ -898,15 +1203,16 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /** 自绘开关的滑块。 */
+    /** 自绘开关的滑块：正圆，落在胶囊两侧。 */
     function switchThumbStyle(on: boolean): any {
       return {
         position: 'absolute',
-        top: 3,
-        left: on ? 19 : 3,
-        width: 24,
-        height: 24,
-        borderRadius: 'var(--dsw-radius-sm)',
+        top: 2,
+        left: on ? 18 : 2,
+        width: 16,
+        height: 16,
+        borderRadius: '50%',
+        cornerShape: 'round',
         background: 'var(--dsw-alias-switch-thumb)',
         transition: 'left 120ms ease',
       }
@@ -1002,10 +1308,110 @@ window.__ModuleLoader__.load({
       return h('div', { key: 'status', style: CARD_STYLE }, children)
     }
 
-    /** 一个「标签在上、控件居中、提示在下」的字段块。 */
-    function fieldBlock(key: string, labelText: string, control: any, hintText?: string): any {
+    /**
+     * 运行信息：配置分层与诊断。
+     *
+     * 工作区目录已经移到可编辑的「工作区目录」卡；这里只保留无法直接编辑的投影。
+     */
+    function infoCard(state: any, tr: Translator): any {
+      const layers: string[] = Array.isArray(state === null || state === undefined ? undefined : state.layers)
+        ? state.layers.filter(function (entry: any): boolean { return typeof entry === 'string' && entry !== '' })
+        : []
+      const diagnostics: any[] = Array.isArray(state === null || state === undefined ? undefined : state.errors)
+        ? state.errors
+        : []
+
+      const children: any[] = []
+      if (layers.length > 0) {
+        children.push(h('p', { key: 'layers', style: STATUS_NOTE_STYLE }, tr('layers') + '：' + layers.join(' → ')))
+      }
+      if (diagnostics.length === 0) {
+        children.push(h('p', { key: 'diag-none', style: STATUS_NOTE_STYLE }, tr('diagnostics') + '：' + tr('diagnosticsNone')))
+      } else {
+        children.push(h('p', { key: 'diag-title', style: STATUS_NOTE_STYLE }, tr('diagnostics') + '：' + String(diagnostics.length)))
+        const rows: any[] = diagnostics.slice(0, 20).map(function (entry: any, index: number): any {
+          const path: string = entry !== null && entry !== undefined && typeof entry.path === 'string' ? entry.path : ''
+          const message: string = entry !== null && entry !== undefined && typeof entry.message === 'string' ? entry.message : ''
+          return h('p', { key: 'diag-' + String(index), style: STATUS_NOTE_STYLE },
+            (path === '' ? '' : path + '：') + message)
+        })
+        children.push(h('div', { key: 'diag', style: { display: 'grid', gap: 2 } }, rows))
+      }
+
+      if (children.length === 0) return null
+      return h('div', { key: 'info', style: CARD_STYLE }, children)
+    }
+
+    /** 复核的只读状态与计数：作为可编辑「AI 复核」卡的底部提示。 */
+    function reviewMeta(state: any, tr: Translator): any[] {
+      const review: any = state === null || state === undefined ? null : state.review
+      if (review === null || review === undefined || typeof review !== 'object') return []
+      const statusText: string = review.enabled !== true
+        ? tr('reviewDisabled')
+        : (review.configured === true ? tr('reviewEffective') : tr('reviewConfiguredButUnavailable'))
+      const stats: any = review.stats !== null && review.stats !== undefined && typeof review.stats === 'object' ? review.stats : {}
+      const pending: number = typeof review.pending === 'number' ? review.pending : 0
+      const lastSkip: any = review.lastSkip !== null && review.lastSkip !== undefined && typeof review.lastSkip === 'object'
+        ? review.lastSkip
+        : null
+      const rows: any[] = [
+        h('p', { key: 'status', style: STATUS_NOTE_STYLE }, tr('reviewTitle') + '：' + statusText),
+      ]
+      if (typeof review.promptVersion === 'string' && review.promptVersion !== '') {
+        rows.push(h('p', { key: 'prompt', style: STATUS_NOTE_STYLE }, tr('reviewPromptVersion') + '：' + review.promptVersion))
+      }
+      if (pending > 0) {
+        rows.push(h('p', { key: 'pending', style: STATUS_NOTE_STYLE }, tr('reviewPending') + '：' + String(pending)))
+      }
+      if (lastSkip !== null && typeof lastSkip.reason === 'string' && lastSkip.reason !== '') {
+        rows.push(h('p', { key: 'skip', style: STATUS_NOTE_STYLE }, tr('reviewLastSkip') + '：' + lastSkip.reason))
+      }
+      rows.push(h('p', { key: 'stats', style: STATUS_NOTE_STYLE }, tr('reviewStats') + '：' + [
+        tr('reviewReviews') + ' ' + String(stats.reviews ?? 0),
+        tr('reviewApproved') + ' ' + String(stats.approved ?? 0),
+        tr('reviewDenied') + ' ' + String(stats.denied ?? 0),
+        tr('reviewHuman') + ' ' + String(stats.human ?? 0),
+        tr('reviewFailures') + ' ' + String(stats.failures ?? 0),
+        tr('reviewReused') + ' ' + String(stats.reused ?? 0),
+      ].join(tr('listSeparator'))))
+      return rows
+    }
+
+    /**
+     * 标题行 + `?` tooltip。
+     *
+     * 做成组件而不是在字段块里直接写，是因为 tooltip 的显隐需要局部状态；样式全部来自
+     * DSH 的 tooltip token，位置相对标题行。鼠标悬停、键盘聚焦与点击都能打开。
+     */
+    function FieldLabel(props: any): any {
+      const [show, setShow]: any = React.useState(false)
+      const help: string = typeof props.help === 'string' ? props.help : ''
       const children: any[] = [
-        h('span', { key: 'label', style: FIELD_LABEL_STYLE }, labelText),
+        h('span', { key: 'text', style: FIELD_LABEL_STYLE }, props.text),
+      ]
+      if (help !== '') {
+        children.push(h('button', {
+          key: 'help',
+          type: 'button',
+          'aria-label': String(props.text) + ' 说明',
+          onMouseEnter: function (): void { setShow(true) },
+          onMouseLeave: function (): void { setShow(false) },
+          onFocus: function (): void { setShow(true) },
+          onBlur: function (): void { setShow(false) },
+          onClick: function (): void { setShow(show !== true) },
+          style: HELP_BADGE_STYLE,
+        }, '?'))
+      }
+      if (help !== '' && show === true) {
+        children.push(h('span', { key: 'tooltip', role: 'tooltip', style: TOOLTIP_STYLE }, help))
+      }
+      return h('span', { key: 'label-row', style: FIELD_LABEL_ROW_STYLE }, children)
+    }
+
+    /** 一个「标签在上、控件居中、提示在下」的字段块；`help` 渲染为标题后的 ? tooltip。 */
+    function fieldBlock(key: string, labelText: string, control: any, hintText?: string, helpText?: string): any {
+      const children: any[] = [
+        h(FieldLabel, { key: 'label', text: labelText, help: helpText }),
         control,
       ]
       if (typeof hintText === 'string' && hintText !== '') {
@@ -1014,23 +1420,22 @@ window.__ModuleLoader__.load({
       return h('div', { key: key, style: FIELD_BLOCK_STYLE }, children)
     }
 
-    /** 自绘的审计开关（`button[role=switch]`，不引入任何组件库）。 */
-    function auditSwitch(enabled: boolean, onToggle: () => void, label: string, disabled: boolean): any {
+    /** 自绘开关（`button[role=switch]`，不引入任何组件库）。 */
+    function switchControl(on: boolean, onToggle: () => void, label: string, disabled: boolean): any {
       return h('button', {
         key: 'switch',
         type: 'button',
         role: 'switch',
-        'aria-checked': enabled === true,
+        'aria-checked': on === true,
         'aria-label': label,
         disabled: disabled === true,
         onClick: onToggle,
-        style: switchTrackStyle(enabled === true, disabled === true),
-      }, h('span', { key: 'thumb', style: switchThumbStyle(enabled === true) }))
+        style: switchTrackStyle(on === true, disabled === true),
+      }, h('span', { key: 'thumb', style: switchThumbStyle(on === true) }))
     }
 
     /** 错误横幅；加载失败时带「重试」按钮。 */
-    function errorBanner(key: string, message: string, tr: Translator, onRetry: (() => void) | null): any {
-      const children: any[] = [
+    function errorBanner(key: string, message: string, tr: Translator, onRetry: (() => void) | null): any {      const children: any[] = [
         h('span', { key: 'text', style: { flex: '1 1 auto', minWidth: 0, wordBreak: 'break-word' } }, message),
       ]
       if (onRetry !== null) {
@@ -1042,6 +1447,46 @@ window.__ModuleLoader__.load({
         }, tr('retry')))
       }
       return h('div', { key: key, role: 'alert', style: BANNER_STYLE }, children)
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* 设置页：底部高级设置                                                 */
+    /* ------------------------------------------------------------------ */
+
+    /** 底部可展开的高级设置：只展示全局配置文件路径（只读）。 */
+    function AdvancedSettings(props: any): any {
+      const tr: Translator = props.tr
+      const state: any = props.state
+      const path: string = state !== null && state !== undefined && typeof state.configPath === 'string'
+        ? state.configPath
+        : ''
+      const [open, setOpen]: any = React.useState(false)
+      return h('div', { key: 'advanced', style: CARD_STYLE }, [
+        h('button', {
+          key: 'toggle',
+          type: 'button',
+          'aria-expanded': open === true,
+          onClick: function (): void { setOpen(open !== true) },
+          style: ADVANCED_TOGGLE_STYLE,
+        }, [
+          h('span', {
+            key: 'caret',
+            'aria-hidden': 'true',
+            style: { transition: 'transform 120ms ease', transform: open === true ? 'rotate(90deg)' : 'none' },
+          }, '▶'),
+          h('span', { key: 'label' }, tr('advancedTitle')),
+        ]),
+        open === true
+          ? h('div', { key: 'body', style: { display: 'grid', gap: 6, marginTop: 8 } }, [
+            h(FieldLabel, { key: 'path-label', text: tr('configPathLabel'), help: tr('helpConfigPath') }),
+            h('p', {
+              key: 'path',
+              style: Object.assign({}, STATUS_NOTE_STYLE, { fontFamily: MONO_FONT, wordBreak: 'break-all' }),
+            }, path === '' ? '—' : path),
+            h('p', { key: 'hint', style: STATUS_NOTE_STYLE }, tr('advancedHint')),
+          ])
+          : null,
+      ])
     }
 
     /* ------------------------------------------------------------------ */
@@ -1064,6 +1509,26 @@ window.__ModuleLoader__.load({
       const [saving, setSaving] = React.useState(false)
       const [saved, setSaved] = React.useState(false)
       const [saveError, setSaveError] = React.useState(null)
+      // 模型目录：来自宿主 ctx.llm 的已注册 Provider 及其模型；null 表示还没有结果。
+      const [catalog, setCatalog] = React.useState(null)
+
+      // 模型目录独立取数：失败或部署没有模型服务时退回手填。
+      React.useEffect(function (): any {
+        let alive = true
+        fetch(ROUTE + '/models').then(normalizeResponse).then(function (result: HttpResponse): void {
+          if (!alive) return
+          const body: any = result.body
+          if (result.ok === true && body !== null && body !== undefined && typeof body === 'object'
+            && body.ok === true && body.available === true) {
+            setCatalog(Array.isArray(body.providers) ? body.providers : [])
+            return
+          }
+          setCatalog(null)
+        }).catch(function (): void {
+          if (alive) setCatalog(null)
+        })
+        return function (): void { alive = false }
+      }, [reloadToken])
 
       // 首屏取数：fetch(ROUTE + '/state')；ROUTE 已经是「部署根 + 根路径前缀」，不再加 /api。
       React.useEffect(function () {
@@ -1127,13 +1592,139 @@ window.__ModuleLoader__.load({
         updateDraft({ trustedRoots: eventValue(event) })
       }
 
+      const onProtectedPathsChange = function (event: any): void {
+        updateDraft({ protectedPaths: eventValue(event) })
+      }
+
+      const onAuditRetentionChange = function (event: any): void {
+        updateDraft({ auditRetentionDays: eventValue(event) })
+      }
+
+      const onAuditMaxFileChange = function (event: any): void {
+        updateDraft({ auditMaxFileBytesMiB: eventValue(event) })
+      }
+
+      const onProfileTimeoutChange = function (event: any): void {
+        updateDraft({ profileTimeoutMs: eventValue(event) })
+      }
+
       const toggleAudit = function (): void {
         updateDraft({ auditEnabled: draft.auditEnabled !== true })
       }
 
-      /** 保存：只提交契约里的四个键；失败时保留用户已输入的内容。 */
+      const togglePreferOffline = function (): void {
+        updateDraft({ preferOfflineDependencies: draft.preferOfflineDependencies !== true })
+      }
+
+      /** 工作区目录的输入处理器：键名与草稿字段一一对应。 */
+      const onPathChange = function (key: keyof DevPolicyDraft): any {
+        return function (event: any): void {
+          const patch: any = {}
+          patch[key] = eventValue(event)
+          updateDraft(patch)
+        }
+      }
+
+      const onReviewModeChange = function (event: any): void {
+        updateDraft({ reviewMode: eventValue(event) })
+      }
+
+      const onReviewProviderChange = function (event: any): void {
+        updateDraft({ reviewProvider: eventValue(event) })
+      }
+
+      const onReviewModelChange = function (event: any): void {
+        updateDraft({ reviewModel: eventValue(event) })
+      }
+
+      /** 从下拉选择 Provider：尽量保留当前模型，否则落到该 Provider 的第一个模型。 */
+      const onReviewProviderSelect = function (event: any): void {
+        const id: string = eventValue(event)
+        const entry: any = Array.isArray(catalog)
+          ? catalog.find(function (item: any): boolean { return item !== null && item !== undefined && item.id === id })
+          : null
+        const models: any[] = entry !== null && entry !== undefined && Array.isArray(entry.models) ? entry.models : []
+        const keeps: boolean = models.some(function (model: any): boolean { return model !== null && model !== undefined && model.id === draft.reviewModel })
+        const nextModel: string = keeps ? draft.reviewModel : (models.length > 0 && typeof models[0].id === 'string' ? models[0].id : '')
+        updateDraft({ reviewProvider: id, reviewModel: nextModel })
+      }
+
+      const onReviewModelSelect = function (event: any): void {
+        updateDraft({ reviewModel: eventValue(event) })
+      }
+
+      const onReviewTimeoutChange = function (event: any): void {
+        updateDraft({ reviewTimeoutMs: eventValue(event) })
+      }
+
+      const toggleReviewEnabled = function (): void {
+        updateDraft({ reviewEnabled: draft.reviewEnabled !== true })
+      }
+
+      const toggleReviewGitCommit = function (): void {
+        updateDraft({ reviewGitCommit: draft.reviewGitCommit !== true })
+      }
+
+      /** 保存：先做与 Host 相同的边界校验，再提交契约里的全部键。 */
       const submit = function (): void {
         if (saving === true) return
+        const invalidNumber = function (fieldKey: string): void {
+          setSaved(false)
+          setSaveError(fillParams(tr('numberInvalid'), { field: tr(fieldKey) }))
+        }
+
+        const retention: number | null = parsePositiveInteger(draft.auditRetentionDays)
+        if (retention === null || retention < 1 || retention > 3650) {
+          invalidNumber('auditRetention')
+          return
+        }
+        const maxFileMiB: number | null = parsePositiveNumber(draft.auditMaxFileBytesMiB)
+        if (maxFileMiB === null || maxFileMiB < 1 || maxFileMiB > 1024) {
+          invalidNumber('auditMaxFile')
+          return
+        }
+        const timeout: number | null = parsePositiveInteger(draft.profileTimeoutMs)
+        const ceiling: number | null = view !== null && view !== undefined
+          && typeof view.maxTimeoutMs === 'number' && view.maxTimeoutMs > 0
+          ? view.maxTimeoutMs
+          : null
+        if (timeout === null || timeout < 1000 || timeout > 86400000) {
+          invalidNumber('timeout')
+          return
+        }
+        if (ceiling !== null && timeout > ceiling) {
+          setSaved(false)
+          setSaveError(tr('timeout') + ' ≤ ' + String(ceiling) + ' ms')
+          return
+        }
+
+        const pathKeys: Array<keyof DevPolicyDraft> = ['pathBuild', 'pathCache', 'pathTemp', 'pathConfig', 'pathVenv']
+        for (const key of pathKeys) {
+          if (typeof draft[key] !== 'string' || String(draft[key]).trim() === '') {
+            setSaved(false)
+            setSaveError(tr('pathsRequired'))
+            return
+          }
+        }
+
+        const reviewTimeout: number | null = parsePositiveInteger(draft.reviewTimeoutMs)
+        if (reviewTimeout === null || reviewTimeout < 1000 || reviewTimeout > 120000) {
+          invalidNumber('reviewTimeout')
+          return
+        }
+        if (draft.reviewEnabled === true && draft.reviewMode === 'approve-for-me') {
+          if (draft.reviewProvider.trim() === '' || draft.reviewModel.trim() === '') {
+            setSaved(false)
+            setSaveError(tr('reviewNeedsRoute'))
+            return
+          }
+          if (draft.reviewGitCommit !== true) {
+            setSaved(false)
+            setSaveError(tr('reviewNeedsOperation'))
+            return
+          }
+        }
+
         setSaving(true)
         setSaved(false)
         setSaveError(null)
@@ -1141,7 +1732,25 @@ window.__ModuleLoader__.load({
           profile: draft.profile,
           shellTools: draft.shellTools,
           trustedRoots: splitRoots(draft.trustedRoots),
+          protectedPaths: splitRoots(draft.protectedPaths),
           auditEnabled: draft.auditEnabled === true,
+          auditRetentionDays: retention,
+          auditMaxFileBytes: Math.round(maxFileMiB * 1024 * 1024),
+          profileTimeoutMs: timeout,
+          preferOfflineDependencies: draft.preferOfflineDependencies === true,
+          paths: {
+            build: draft.pathBuild.trim(),
+            cache: draft.pathCache.trim(),
+            temp: draft.pathTemp.trim(),
+            config: draft.pathConfig.trim(),
+            venv: draft.pathVenv.trim(),
+          },
+          reviewEnabled: draft.reviewEnabled === true,
+          reviewMode: draft.reviewMode,
+          reviewProvider: draft.reviewProvider.trim(),
+          reviewModel: draft.reviewModel.trim(),
+          reviewTimeoutMs: reviewTimeout,
+          reviewOperations: draft.reviewGitCommit === true ? ['git-write'] : [],
         }
         fetch(ROUTE + '/settings', {
           method: 'POST',
@@ -1186,9 +1795,10 @@ window.__ModuleLoader__.load({
       }
       if (stateLoaded) {
         children.push(statusCard(state, tr))
+        children.push(infoCard(state, tr))
       }
 
-      // 表单卡片：预设、原始 shell 工具、受信任工作区、审计；字段之间 20px。
+      // 表单卡片：策略、路径、超时、审计；字段之间 20px。
       const formFields: any[] = [
         fieldBlock('preset', tr('preset'), h('select', {
           key: 'control',
@@ -1199,7 +1809,7 @@ window.__ModuleLoader__.load({
           style: controlStyle(CONTROL_STYLE, draftDisabled),
         }, presets.map(function (value: string): any {
           return h('option', { key: value, value: value }, value)
-        }))),
+        })), undefined, tr('helpPreset')),
         fieldBlock('shellTools', tr('shellTools'), h('select', {
           key: 'control',
           value: draft.shellTools,
@@ -1210,7 +1820,7 @@ window.__ModuleLoader__.load({
         }, [
           h('option', { key: 'ask', value: 'ask' }, tr('shellToolsAsk')),
           h('option', { key: 'restrict', value: 'restrict' }, tr('shellToolsRestrict')),
-        ])),
+        ]), undefined, tr('helpShellTools')),
         fieldBlock('trustedRoots', tr('trustedRoots'), h('textarea', {
           key: 'control',
           rows: 4,
@@ -1220,10 +1830,209 @@ window.__ModuleLoader__.load({
           'aria-label': tr('trustedRoots'),
           onChange: onTrustedRootsChange,
           style: controlStyle(TEXTAREA_STYLE, draftDisabled),
-        }), tr('trustedRootsHint')),
-        fieldBlock('audit', tr('audit'), auditSwitch(draft.auditEnabled === true, toggleAudit, tr('audit'), draftDisabled)),
+        }), tr('trustedRootsHint'), tr('helpTrustedRoots')),
+        fieldBlock('protectedPaths', tr('protectedPaths'), h('textarea', {
+          key: 'control',
+          rows: 3,
+          value: draft.protectedPaths,
+          disabled: draftDisabled,
+          spellCheck: false,
+          'aria-label': tr('protectedPaths'),
+          onChange: onProtectedPathsChange,
+          style: controlStyle(TEXTAREA_STYLE, draftDisabled),
+        }), tr('protectedPathsHint'), tr('helpProtectedPaths')),
+        fieldBlock('timeout', tr('timeout'), h('input', {
+          key: 'control',
+          type: 'number',
+          min: 1000,
+          max: 86400000,
+          step: 1000,
+          value: draft.profileTimeoutMs,
+          disabled: draftDisabled,
+          'aria-label': tr('timeout'),
+          onChange: onProfileTimeoutChange,
+          style: controlStyle(CONTROL_STYLE, draftDisabled),
+        }), fillParams(tr('timeoutHint'), {
+          max: stateLoaded && typeof state.maxTimeoutMs === 'number' ? state.maxTimeoutMs : '—',
+        }), tr('helpTimeout')),
+        fieldBlock('preferOffline', tr('preferOffline'),
+          switchControl(draft.preferOfflineDependencies === true, togglePreferOffline, tr('preferOffline'), draftDisabled),
+          tr('preferOfflineHint'), tr('helpPreferOffline')),
+        fieldBlock('audit', tr('audit'), switchControl(draft.auditEnabled === true, toggleAudit, tr('audit'), draftDisabled), undefined, tr('helpAudit')),
+        fieldBlock('auditRetention', tr('auditRetention'), h('input', {
+          key: 'control',
+          type: 'number',
+          min: 1,
+          max: 3650,
+          step: 1,
+          value: draft.auditRetentionDays,
+          disabled: draftDisabled,
+          'aria-label': tr('auditRetention'),
+          onChange: onAuditRetentionChange,
+          style: controlStyle(CONTROL_STYLE, draftDisabled),
+        }), tr('auditRetentionHint'), tr('helpAuditRetention')),
+        fieldBlock('auditMaxFile', tr('auditMaxFile'), h('input', {
+          key: 'control',
+          type: 'number',
+          min: 1,
+          max: 1024,
+          step: 0.5,
+          value: draft.auditMaxFileBytesMiB,
+          disabled: draftDisabled,
+          'aria-label': tr('auditMaxFile'),
+          onChange: onAuditMaxFileChange,
+          style: controlStyle(CONTROL_STYLE, draftDisabled),
+        }), tr('auditMaxFileHint'), tr('helpAuditMaxFile')),
       ]
       children.push(h('div', { key: 'form', style: FORM_CARD_STYLE }, formFields))
+
+      // 工作区目录：五个可编辑路径（写入当前预设的 paths）。
+      const pathInput = function (key: keyof DevPolicyDraft, value: string): any {
+        return h('input', {
+          key: 'control',
+          type: 'text',
+          value: value,
+          disabled: draftDisabled,
+          spellCheck: false,
+          'aria-label': String(key),
+          onChange: onPathChange(key),
+          style: controlStyle(CONTROL_STYLE, draftDisabled),
+        })
+      }
+      const pathFields: any[] = [
+        fieldBlock('pathBuild', 'build', pathInput('pathBuild', draft.pathBuild), undefined, tr('helpPathBuild')),
+        fieldBlock('pathCache', 'cache', pathInput('pathCache', draft.pathCache), undefined, tr('helpPathCache')),
+        fieldBlock('pathTemp', 'temp', pathInput('pathTemp', draft.pathTemp), undefined, tr('helpPathTemp')),
+        fieldBlock('pathConfig', 'config', pathInput('pathConfig', draft.pathConfig), undefined, tr('helpPathConfig')),
+        fieldBlock('pathVenv', 'venv', pathInput('pathVenv', draft.pathVenv), undefined, tr('helpPathVenv')),
+      ]
+      children.push(h('div', { key: 'paths', style: FORM_CARD_STYLE }, [
+        h(FieldLabel, { key: 'title', text: tr('pathsTitle'), help: tr('helpPaths') }),
+        ...pathFields,
+        h('p', { key: 'hint', style: STATUS_NOTE_STYLE }, tr('pathsHint')),
+      ]))
+
+      // 模型目录：有已注册 Provider 时用下拉，否则退回手填。
+      const catalogProviders: any[] = Array.isArray(catalog)
+        ? catalog.filter(function (entry: any): boolean {
+          return entry !== null && entry !== undefined && typeof entry.id === 'string' && entry.id !== ''
+            && Array.isArray(entry.models)
+        })
+        : []
+      const useCatalog: boolean = catalogProviders.length > 0
+      const providerChoices: any[] = catalogProviders.map(function (entry: any): any {
+        return { id: entry.id, name: typeof entry.name === 'string' && entry.name !== '' ? entry.name : entry.id }
+      })
+      if (useCatalog && draft.reviewProvider !== ''
+        && !providerChoices.some(function (choice: any): boolean { return choice.id === draft.reviewProvider })) {
+        providerChoices.unshift({ id: draft.reviewProvider, name: draft.reviewProvider })
+      }
+      const selectedCatalog: any = useCatalog
+        ? catalogProviders.find(function (entry: any): boolean { return entry.id === draft.reviewProvider }) ?? null
+        : null
+      const modelChoices: any[] = selectedCatalog !== null && Array.isArray(selectedCatalog.models)
+        ? selectedCatalog.models.map(function (model: any): any {
+          return { id: model.id, name: typeof model.name === 'string' && model.name !== '' ? model.name : model.id }
+        })
+        : []
+      if (useCatalog && draft.reviewModel !== ''
+        && !modelChoices.some(function (choice: any): boolean { return choice.id === draft.reviewModel })) {
+        modelChoices.unshift({ id: draft.reviewModel, name: draft.reviewModel })
+      }
+      const modelListError: string = selectedCatalog !== null && typeof selectedCatalog.error === 'string'
+        ? selectedCatalog.error
+        : ''
+      const modelHint: string = useCatalog
+        ? (modelListError !== ''
+          ? tr('modelsUnavailable') + '：' + modelListError
+          : (modelChoices.length === 0 ? tr('modelListEmpty') : ''))
+        : ''
+
+      // AI 复核：六项可编辑配置 + 只读状态与计数。
+      const reviewFields: any[] = [
+        fieldBlock('reviewEnabled', tr('reviewEnable'),
+          switchControl(draft.reviewEnabled === true, toggleReviewEnabled, tr('reviewEnable'), draftDisabled),
+          undefined, tr('helpReviewEnable')),
+        fieldBlock('reviewMode', tr('reviewMode'), h('select', {
+          key: 'control',
+          value: draft.reviewMode,
+          disabled: draftDisabled,
+          'aria-label': tr('reviewMode'),
+          onChange: onReviewModeChange,
+          style: controlStyle(CONTROL_STYLE, draftDisabled),
+        }, [
+          h('option', { key: 'ask-user', value: 'ask-user' }, 'ask-user'),
+          h('option', { key: 'approve-for-me', value: 'approve-for-me' }, 'approve-for-me'),
+        ]), undefined, tr('helpReviewMode')),
+        fieldBlock('reviewProvider', tr('reviewProvider'), useCatalog
+          ? h('select', {
+            key: 'control',
+            value: draft.reviewProvider,
+            disabled: draftDisabled,
+            'aria-label': tr('reviewProvider'),
+            onChange: onReviewProviderSelect,
+            style: controlStyle(CONTROL_STYLE, draftDisabled),
+          }, providerChoices.map(function (choice: any): any {
+            return h('option', { key: choice.id, value: choice.id },
+              choice.name === choice.id ? choice.id : choice.name + '（' + choice.id + '）')
+          }))
+          : h('input', {
+            key: 'control',
+            type: 'text',
+            value: draft.reviewProvider,
+            disabled: draftDisabled,
+            spellCheck: false,
+            'aria-label': tr('reviewProvider'),
+            onChange: onReviewProviderChange,
+            style: controlStyle(CONTROL_STYLE, draftDisabled),
+          }), undefined, tr('helpReviewProvider')),
+        fieldBlock('reviewModel', tr('reviewModel'), useCatalog
+          ? h('select', {
+            key: 'control',
+            value: draft.reviewModel,
+            disabled: draftDisabled,
+            'aria-label': tr('reviewModel'),
+            onChange: onReviewModelSelect,
+            style: controlStyle(CONTROL_STYLE, draftDisabled),
+          }, modelChoices.map(function (choice: any): any {
+            return h('option', { key: choice.id, value: choice.id },
+              choice.name === choice.id ? choice.id : choice.name + '（' + choice.id + '）')
+          }))
+          : h('input', {
+            key: 'control',
+            type: 'text',
+            value: draft.reviewModel,
+            disabled: draftDisabled,
+            spellCheck: false,
+            'aria-label': tr('reviewModel'),
+            onChange: onReviewModelChange,
+            style: controlStyle(CONTROL_STYLE, draftDisabled),
+          }), modelHint !== '' ? modelHint : undefined, tr('helpReviewModel')),
+        fieldBlock('reviewTimeout', tr('reviewTimeout'), h('input', {
+          key: 'control',
+          type: 'number',
+          min: 1000,
+          max: 120000,
+          step: 1000,
+          value: draft.reviewTimeoutMs,
+          disabled: draftDisabled,
+          'aria-label': tr('reviewTimeout'),
+          onChange: onReviewTimeoutChange,
+          style: controlStyle(CONTROL_STYLE, draftDisabled),
+        }), undefined, tr('helpReviewTimeout')),
+        fieldBlock('reviewOperations', tr('reviewGitCommit'),
+          switchControl(draft.reviewGitCommit === true, toggleReviewGitCommit, tr('reviewGitCommit'), draftDisabled),
+          tr('reviewOperationsHint'), tr('helpReviewOperations')),
+      ]
+      children.push(h('div', { key: 'review', style: FORM_CARD_STYLE }, [
+        h(FieldLabel, { key: 'title', text: tr('reviewTitle'), help: tr('helpReview') }),
+        ...reviewFields,
+        h('p', { key: 'warning', style: STATUS_NOTE_STYLE }, tr('reviewEnableHint')),
+        ...reviewMeta(state, tr),
+      ]))
+
+      // 底部高级设置：可展开，只展示全局配置文件路径。
+      children.push(h(AdvancedSettings, { key: 'advanced', state: state, tr: tr }))
 
       // 底部操作条：左侧保存结果（成功绿色、失败红色），右侧保存按钮。
       const resultHint: any = saved === true
