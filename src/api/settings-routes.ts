@@ -101,6 +101,8 @@ interface SettingsState {
   profiles: string[]
   shellTools: ShellToolsMode
   trustedRoots: string[]
+  /** 当前会话工作区是否隐式受信任。 */
+  trustCurrentWorkspace: boolean
   /** 额外的受保护路径（只增加保护）。 */
   protectedPaths: string[]
   auditEnabled: boolean
@@ -221,6 +223,7 @@ interface EffectiveConfigView {
 const OVERRIDE_PROBES: readonly OverrideProbe[] = [
   { field: 'profile', path: ['profile'] },
   { field: 'trustedRoots', path: ['workspace', 'trustedRoots'] },
+  { field: 'trustCurrentWorkspace', path: ['workspace', 'trustCurrentWorkspace'] },
   { field: 'protectedPaths', path: ['workspace', 'protectedPaths'] },
   { field: 'auditEnabled', path: ['audit', 'enabled'] },
   { field: 'auditRetentionDays', path: ['audit', 'retentionDays'] },
@@ -372,6 +375,7 @@ export function buildSettingsState(
     profiles: [...PRESETS],
     shellTools: readShellTools(profileConfig, config),
     trustedRoots: readTrustedRoots(config),
+    trustCurrentWorkspace: !isPlainObject(config.workspace) || config.workspace.trustCurrentWorkspace !== false,
     protectedPaths: readProtectedPaths(config),
     auditEnabled: readAuditEnabled(config),
     auditRetentionDays: positiveIntegerOr(
@@ -451,6 +455,13 @@ export function validateSettingsPatch(
       cleaned.push(root.trim())
     }
     patch.trustedRoots = cleaned
+  }
+
+  if (body.trustCurrentWorkspace !== undefined) {
+    if (typeof body.trustCurrentWorkspace !== 'boolean') {
+      return { ok: false, error: '“信任当前工作区”必须是布尔值' }
+    }
+    patch.trustCurrentWorkspace = body.trustCurrentWorkspace
   }
 
   if (body.auditEnabled !== undefined) {
@@ -714,6 +725,9 @@ export function applySettingsPatch(
   if (patch.trustedRoots !== undefined) {
     const roots = Array.isArray(patch.trustedRoots) ? [...patch.trustedRoots] : patch.trustedRoots
     next = withNestedValue(next, ['workspace', 'trustedRoots'], roots)
+  }
+  if (patch.trustCurrentWorkspace !== undefined) {
+    next = withNestedValue(next, ['workspace', 'trustCurrentWorkspace'], patch.trustCurrentWorkspace)
   }
   if (patch.protectedPaths !== undefined) {
     const paths = Array.isArray(patch.protectedPaths) ? [...patch.protectedPaths] : patch.protectedPaths

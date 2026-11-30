@@ -509,6 +509,13 @@ test('a project layer cannot widen trust, decisions, timeouts, profile or sandbo
   assert.deepEqual(trustedRoot.effective.workspace.trustedRoots, [])
   assert.equal(trustedRoot.value.workspace, undefined, '被拒绝的改动不会进入项目层')
 
+  const noImplicit = variant(trusted, (copy) => { copy.workspace.trustCurrentWorkspace = false })
+  const widenTrust = projectResult(noImplicit, { workspace: { trustCurrentWorkspace: true } })
+  assert.ok(findViolation(widenTrust, 'workspace.trustCurrentWorkspace', /不得.*隐式受信任/))
+  const tightenTrust = projectResult(trusted, { workspace: { trustCurrentWorkspace: false } })
+  assert.deepEqual(tightenTrust.violations, [])
+  assert.equal(tightenTrust.effective.workspace.trustCurrentWorkspace, false)
+
   const toolRoot = projectResult(trusted, { tools: { trustedRoots: ['D:/tools'] } })
   assert.ok(findViolation(toolRoot, 'tools.trustedRoots', /不得新增/))
 

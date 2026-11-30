@@ -36,6 +36,8 @@ const ROUTE = mountPrefix() + '/dsh-dev-policy-7342'
   "profiles": ["windows-dev", "windows-strict", "windows-build"],
   "shellTools": "ask",
   "trustedRoots": [],
+  "trustCurrentWorkspace": true,
+  "workspaceRoot": "E:\\Tools\\dsh-dev-policy",
   "protectedPaths": [],
   "auditEnabled": true,
   "auditRetentionDays": 30,

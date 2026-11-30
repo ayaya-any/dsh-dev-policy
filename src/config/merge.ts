@@ -583,6 +583,22 @@ function restrictWorkspace(
       restrictTrustedRoots(merged.trustedRoots, trusted.trustedRoots, 'workspace.trustedRoots', delta, 'workspace', violations, warnings)
       continue
     }
+    if (key === 'trustCurrentWorkspace') {
+      const next = merged.trustCurrentWorkspace
+      if (typeof next !== 'boolean') {
+        violations.push({ path: 'workspace.trustCurrentWorkspace', message: '必须是布尔值' })
+        continue
+      }
+      if (next === true && trusted.trustCurrentWorkspace !== true) {
+        violations.push({ path: 'workspace.trustCurrentWorkspace', message: '项目层不得把当前工作区改为隐式受信任' })
+        continue
+      }
+      if (next === false) {
+        ensureMapping(delta, 'workspace').trustCurrentWorkspace = false
+        warnings.push({ path: 'workspace.trustCurrentWorkspace', message: '项目层收紧了工作区信任' })
+      }
+      continue
+    }
     restrictProtectedPaths(merged.protectedPaths, trusted.protectedPaths, delta, violations, warnings)
   }
 }

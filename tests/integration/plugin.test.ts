@@ -1305,6 +1305,22 @@ test('未选中时 dev_exec 直接拒绝执行，不再检查沙箱模式', asyn
   assert.equal(host.calls.length, 0, '未启动任何进程')
 })
 
+test('默认信任当前会话工作区：构建与测试不再每次询问', async () => {
+  const trustedHost = createFakeHost()
+  plugin.apply(trustedHost.ctx, {})
+  const trustedStatus = trustedHost.registered.find((definition) => definition.name === 'dev_policy_status')
+  assert.ok(trustedStatus)
+  const trustedText = await trustedStatus.execute({}, { name: 'dev_policy_status', agent: agentStub() })
+  assert.match(String(trustedText), /工作区信任：受信任根/)
+
+  const strictTrust = createFakeHost()
+  plugin.apply(strictTrust.ctx, { workspace: { trustCurrentWorkspace: false } })
+  const strictStatus = strictTrust.registered.find((definition) => definition.name === 'dev_policy_status')
+  assert.ok(strictStatus)
+  const strictText = await strictStatus.execute({}, { name: 'dev_policy_status', agent: agentStub() })
+  assert.match(String(strictText), /工作区信任：不受信任/)
+})
+
 test('strict 的原始 shell 限制只作用于选中开发策略审查的会话', () => {
   for (const preset of ['workspace-write', 'dev-policy']) {
     const host = createFakeHost({ preset })

@@ -24,7 +24,7 @@
 | Node | `>=24.9.0`（宿主运行时 24.21.0） |
 | 沙箱 | 默认 `workspace-write`，Windows ACL 后端 |
 | shell 执行器 | `@deepseek-ai/dsh-pwsh-sandbox`（受约束的 PowerShell） |
-| 测试 | 257 个用例（9 个文件：单元 + 集成）在 Node 24.22.3 全部通过，包含真实 Windows Junction。Host 和 Client 严格模式构建通过 |
+| 测试 | 258 个用例（9 个文件：单元 + 集成）在 Node 24.22.3 全部通过，包含真实 Windows Junction。Host 和 Client 严格模式构建通过 |
 | Desktop 实机 | 三个审批按钮、两个设置入口、DeepSeek V4.1 Flash 的批准与拒绝、Provider 故障回落均已验证。见[实机记录](docs/auto-approval-design.md#第四阶段实机验收记录) |
 
 本插件依据的宿主契约记录在 [`docs/research/`](docs/research)：工具链路、shell 执行与沙箱、系统
@@ -56,17 +56,22 @@ dsh --profile desktop
 
 ### 首次使用
 
-如果希望已知项目里的构建与测试免确认，创建 `${DSH_HOME}/dev-policy/config.yaml`：
+默认配置 `workspace.trustCurrentWorkspace: true`，与 Codex 的 workspace 沙箱和 Claude Code 的
+auto/acceptEdits 一致：**当前会话工作区内的已知构建与测试直接放行**，沙箱仍是最终约束。
+读取与普通编辑本来就直接放行。
+
+如果希望只信任显式列出的项目，关闭该开关并配置 `${DSH_HOME}/dev-policy/config.yaml`：
 
 ```yaml
 schemaVersion: 1
 workspace:
+  trustCurrentWorkspace: false
   trustedRoots:
     - 'E:/Tools/dsh-dev-policy'
 ```
 
-没有受信任根时，读取与普通编辑仍然自动放行，但每次构建与测试都会询问。构建免确认还要求
-程序身份可信：安装在用户目录的原生工具可通过 `tools.trustedRoots` 配置信任；脚本入口仍需人工确认。
+关闭后，没有受信任根时每次构建与测试都会询问。构建免确认还要求程序身份可信：安装在用户目录的
+原生工具可通过 `tools.trustedRoots` 配置信任；脚本入口仍需人工确认。
 
 ### 启用审查：输入框下方的权限菜单
 
@@ -88,7 +93,8 @@ workspace:
 
 - **策略预设**：`windows-dev` / `windows-strict` / `windows-build` 三选一；
 - **原始 shell 工具**：`ask`（升级为审批）或 `restrict`（对 Agent 隐藏，强制走 `dev_exec`）；
-- **受信任工作区**：一行一个绝对路径，这些目录里的构建与测试可以免确认；
+- **信任当前工作区**：默认开启；当前会话工作区内的已知构建与测试直接放行（沙箱仍是边界）；
+- **受信任工作区**：额外列出的绝对路径；只有关闭“信任当前工作区”时，这里列出的目录才决定构建免确认；
 - **受保护路径**：一行一个路径或 glob，在内置凭据/系统保护之外追加拦截；
 - **`dev_exec` 默认超时**：毫秒；不得超过当前生效的硬上限（预设上限与部署上限中较小者，页面只读展示）；
 - **依赖优先离线**：开启后，需要联网的依赖安装会要求确认；
@@ -245,7 +251,8 @@ schemaVersion: 1
 profile: windows-dev            # windows-dev | windows-strict | windows-build
 
 workspace:
-  trustedRoots:                 # 这些目录里的构建与测试可以免确认
+  trustCurrentWorkspace: true    # 默认信任当前会话工作区；关闭后只看 trustedRoots
+  trustedRoots:                 # 关闭上一项后，这些目录里的构建与测试可以免确认
     - 'D:/Projects/my-project'
   protectedPaths:               # 在内置保护之外追加
     - 'D:/Company/secrets/**'
@@ -303,7 +310,9 @@ tools:
     - 'C:/Toolchains/bin'
 ```
 
-工作区信任与程序安装目录信任分别配置。相对程序路径、缺失的程序、不可信 PATH 遮蔽、
+工作区信任与程序安装目录信任分别配置。默认 `workspace.trustCurrentWorkspace: true`，当前会话
+工作区视为受信任；显式关闭后，只有 `workspace.trustedRoots` 里的目录才允许构建与测试自动运行。
+相对程序路径、缺失的程序、不可信 PATH 遮蔽、
 `.ps1` / `.cmd` / `.bat` 脚本入口，以及无法确认的程序身份都需要人工确认，AI 复核也不能代批。
 链接后的真实路径必须仍在可信目录内。`--version` / `--help` 不豁免身份校验。
 
@@ -325,7 +334,7 @@ tools:
 | `fetch`、`clone` | ask | ask | ask |
 | `pull`、`push`、子模块更新 | ask | ask | **deny** |
 | 受信任的构建 / 测试 | allow | ask | allow |
-| 不受信任的构建 / 测试 | ask | ask | ask |
+| 未启用当前工作区信任的构建 / 测试 | ask | ask | ask |
 | 依赖安装 / 还原 | ask | ask（联网 ⇒ **deny**） | ask（优先离线） |
 | 路径越界、凭据、系统路径、全局配置/安装 | **deny** | **deny** | **deny** |
 

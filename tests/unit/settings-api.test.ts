@@ -193,6 +193,7 @@ test('请求体校验：非法值一律被拒绝并给出中文原因', () => {
     [{ trustedRoots: 'E:/a' }, /数组/],
     [{ trustedRoots: [''] }, /非空/],
     [{ trustedRoots: [1] }, /字符串/],
+    [{ trustCurrentWorkspace: 'yes' }, /信任当前工作区/],
     [{ auditEnabled: 'yes' }, /布尔/],
   ]
   for (const [body, pattern] of cases) {
@@ -294,6 +295,7 @@ test('状态视图：包含契约要求的全部键', () => {
   const state = buildSettingsState({ ctx: fakeCtx(), runtime: fakeRuntime(), version: '0.3.0', logger })
   for (const key of [
     'ok', 'version', 'policyActive', 'profile', 'profiles', 'shellTools', 'trustedRoots',
+    'trustCurrentWorkspace', 'workspaceRoot',
     'protectedPaths', 'auditEnabled', 'auditRetentionDays', 'auditMaxFileBytes',
     'profileTimeoutMs', 'maxTimeoutMs', 'preferOfflineDependencies',
     'auditDirectory', 'writable', 'overridden', 'errors', 'directories', 'pathTemplates',
@@ -303,6 +305,7 @@ test('状态视图：包含契约要求的全部键', () => {
   }
   assert.equal(state.profile, 'windows-dev')
   assert.equal(state.shellTools, 'ask')
+  assert.equal(state.trustCurrentWorkspace, true)
   assert.equal(state.auditEnabled, true)
   assert.deepEqual(state.profiles, ['windows-dev', 'windows-strict', 'windows-build'])
   assert.ok(String(state.directories.build).includes('.dsh-work'))

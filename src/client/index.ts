@@ -54,6 +54,7 @@ interface DevPolicyDraft {
   profile: string
   shellTools: string
   trustedRoots: string
+  trustCurrentWorkspace: boolean
   protectedPaths: string
   auditEnabled: boolean
   auditRetentionDays: string
@@ -280,6 +281,8 @@ window.__ModuleLoader__.load({
         shellToolsAsk: '需要确认',
         shellToolsRestrict: '对 Agent 隐藏',
         trustedRoots: '受信任工作区',
+        trustCurrentWorkspace: '信任当前工作区',
+        trustCurrentWorkspaceHint: '开启后当前会话工作区内的构建与测试直接放行，沙箱仍是最终约束；默认开启。',
         trustedRootsHint: '一行一个绝对路径；受信任工作区里的构建会自动放行。',
         protectedPaths: '受保护路径',
         protectedPathsHint: '一行一个路径或通配模式（支持 * 与 **）；命中这些路径的调用会被拒绝。',
@@ -464,6 +467,8 @@ window.__ModuleLoader__.load({
         shellToolsAsk: 'Ask first',
         shellToolsRestrict: 'Hide from agent',
         trustedRoots: 'Trusted workspaces',
+        trustCurrentWorkspace: 'Trust the current workspace',
+        trustCurrentWorkspaceHint: 'Builds and tests inside the current session workspace run without approval; the sandbox remains the boundary. Default on.',
         trustedRootsHint: 'One absolute path per line; builds inside trusted workspaces are auto-approved.',
         protectedPaths: 'Protected paths',
         protectedPathsHint: 'One path or glob per line (supports * and **); calls touching them are refused.',
@@ -783,6 +788,7 @@ window.__ModuleLoader__.load({
         profile: profile,
         shellTools: source.shellTools === 'restrict' ? 'restrict' : 'ask',
         trustedRoots: trustedRootsText(source.trustedRoots),
+        trustCurrentWorkspace: source.trustCurrentWorkspace !== false,
         protectedPaths: trustedRootsText(source.protectedPaths),
         auditEnabled: source.auditEnabled !== false,
         auditRetentionDays: numberText(source.auditRetentionDays),
@@ -1602,6 +1608,10 @@ window.__ModuleLoader__.load({
         updateDraft({ trustedRoots: eventValue(event) })
       }
 
+      const toggleTrustCurrentWorkspace = function (): void {
+        updateDraft({ trustCurrentWorkspace: draft.trustCurrentWorkspace !== true })
+      }
+
       const onProtectedPathsChange = function (event: any): void {
         updateDraft({ protectedPaths: eventValue(event) })
       }
@@ -1753,6 +1763,7 @@ window.__ModuleLoader__.load({
           profile: draft.profile,
           shellTools: draft.shellTools,
           trustedRoots: splitRoots(draft.trustedRoots),
+          trustCurrentWorkspace: draft.trustCurrentWorkspace === true,
           protectedPaths,
           auditEnabled: draft.auditEnabled === true,
           auditRetentionDays: retention,
@@ -1843,6 +1854,9 @@ window.__ModuleLoader__.load({
           h('option', { key: 'ask', value: 'ask' }, tr('shellToolsAsk')),
           h('option', { key: 'restrict', value: 'restrict' }, tr('shellToolsRestrict')),
         ]), undefined, tr('helpShellTools')),
+        fieldBlock('trustCurrentWorkspace', tr('trustCurrentWorkspace'),
+          switchControl(draft.trustCurrentWorkspace === true, toggleTrustCurrentWorkspace, tr('trustCurrentWorkspace'), draftDisabled),
+          tr('trustCurrentWorkspaceHint'), tr('trustCurrentWorkspaceHint')),
         fieldBlock('trustedRoots', tr('trustedRoots'), h('textarea', {
           key: 'control',
           rows: 4,

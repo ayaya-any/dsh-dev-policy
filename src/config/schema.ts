@@ -118,7 +118,11 @@ export const DEFAULTS_KEYS: readonly string[] = Object.freeze([
   'unmatched',
 ])
 
-export const WORKSPACE_KEYS: readonly string[] = Object.freeze(['trustedRoots', 'protectedPaths'])
+export const WORKSPACE_KEYS: readonly string[] = Object.freeze([
+  'trustedRoots',
+  'trustCurrentWorkspace',
+  'protectedPaths',
+])
 export const TOOLS_KEYS: readonly string[] = Object.freeze(['trustedRoots'])
 export const POLICY_KEYS: readonly string[] = Object.freeze([
   'sandboxModes',
@@ -423,6 +427,9 @@ function validateWorkspace(top: Record<string, unknown>, context: ValidationCont
   checkUnknownKeys(value, WORKSPACE_KEYS, 'workspace', context)
   if (!context.partial) requireKeys(value, WORKSPACE_KEYS, 'workspace', context)
   if (hasOwn(value, 'trustedRoots')) checkStringArray(value.trustedRoots, 'workspace.trustedRoots', context)
+  if (hasOwn(value, 'trustCurrentWorkspace')) {
+    checkBoolean(value.trustCurrentWorkspace, 'workspace.trustCurrentWorkspace', context)
+  }
   if (hasOwn(value, 'protectedPaths')) checkStringArray(value.protectedPaths, 'workspace.protectedPaths', context)
 }
 

@@ -696,7 +696,9 @@ export function createRuntime(options: RuntimeOptions) {
     const agentId = stringOrNull(exec?.agent?.id)
     const callId = stringOrNull(exec?.callId)
     const trustedRoots = loaded.config?.workspace?.trustedRoots ?? []
-    const trusted = Array.isArray(trustedRoots) && trustedRoots.some((root: any) => isWithin(root, workspaceRoot))
+    const trustCurrent = loaded.config?.workspace?.trustCurrentWorkspace !== false
+    const trusted = (trustCurrent && workspaceRoot !== '')
+      || (Array.isArray(trustedRoots) && trustedRoots.some((root: any) => isWithin(root, workspaceRoot)))
 
     let sandboxMode: SandboxMode = SANDBOX_MODE.UNKNOWN
     let sandboxEnforcement: string | null = null

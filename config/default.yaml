@@ -28,6 +28,10 @@ workspace:
   # 允许自动构建与测试的绝对根目录。留空表示所有工作区都不受信任，
   # 此时构建与测试需要确认。
   trustedRoots: []
+  # 当前会话工作区是否隐式受信任（默认 true）。这是 Codex/Claude Code 的
+  # 默认边界：工作区内的构建与测试直接运行，沙箱仍是最终约束。
+  # 设为 false 可要求显式 trustedRoots；项目层只能把它收紧为 false。
+  trustCurrentWorkspace: true
   # 在内置凭据、系统与程序目录保护之外追加的受保护路径，支持 * 与 **。
   protectedPaths: []
 
