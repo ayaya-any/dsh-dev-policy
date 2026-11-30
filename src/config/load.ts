@@ -216,6 +216,9 @@ function resolveLayers(options: ResolveOptions): LoadedPolicy {
     value = reloaded.value ?? value
   }
 
+  // 保存可信层的完整语义。项目 ask 规则本身不代表收紧（它可能遮住预设 deny），
+  // 决策时还必须与这一基线取更严格的结果。
+  const trustedPolicy = value
   // 项目层不受信任：只允许收紧。
   let violations: Array<{ path: string; message: string }> = []
   let projectAccepted = false
@@ -251,7 +254,7 @@ function resolveLayers(options: ResolveOptions): LoadedPolicy {
   pushDiagnostics(warnings, complete.warnings)
 
   const preset = value.profile ?? initialPreset
-  const revision = configRevisionOf(value)
+  const revision = configRevisionOf(projectAccepted ? { value, trustedPolicy } : value)
   const degraded = errors.length > 0
 
   const layers: string[] = trustedLayers.map((layer) => layer.name)
@@ -259,6 +262,7 @@ function resolveLayers(options: ResolveOptions): LoadedPolicy {
 
   const config: Record<string, any> = {
     ...value,
+    ...(projectAccepted ? { trustedPolicy } : {}),
     profile: preset,
     revision,
     dshHome: options.dshHome,

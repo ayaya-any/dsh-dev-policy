@@ -311,6 +311,7 @@ export const REVIEW_SKIP_LABELS: Readonly<Record<string, string>> = Object.freez
   'review-not-escalated': '不是本插件把宿主 allow 提升为 ask 的请求',
   'review-decision-not-ask': '策略结论不是 ask',
   'review-action-not-reviewable': '该动作不在可复核白名单内',
+  'review-unsupported-commit-form': '仅支持带一条明确消息的普通 git commit -m',
   'review-operation-not-allowed': '该操作未被部署的 review.operations 允许',
   'review-compound-command': '复合命令不做自动复核',
   'review-dynamic-command': '含变量或生成文本的命令不做自动复核',

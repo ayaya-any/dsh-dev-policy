@@ -66,6 +66,7 @@ function analysis(overrides: Partial<ReviewAnalysisFacts> = {}): ReviewAnalysisF
 /** 默认的资格输入。 */
 function input(overrides: Partial<EligibilityInput> = {}): EligibilityInput {
   return {
+    command: 'git commit -m "fix review"',
     tool: 'dev_exec',
     decision: 'ask',
     reason: 'preset-default',
@@ -88,6 +89,11 @@ test('资格判定：配置与请求都满足时可复核', () => {
   assert.equal(verdict.eligible, true)
   assert.equal(verdict.reason, 'eligible')
   assert.equal(verdict.enabled, true)
+})
+
+test('[regression] Reviewer cannot approve an untrusted executable named git', () => {
+  const facts = Object.assign(analysis(), { executables: [{ trusted: false }] })
+  assert.equal(evaluateReviewEligibility(input({ analysis: facts })).eligible, false)
 })
 
 test('资格判定：默认关闭，且关闭时行为与 0.4.0 一致', () => {
@@ -312,7 +318,7 @@ test('提示词渲染成单条用户消息，并能被 JSON 解析', () => {
 })
 
 test('固定提示词版本与判据存在，且不包含动态内容', () => {
-  assert.equal(REVIEW_PROMPT_VERSION, 'dev-policy-review/1')
+  assert.equal(REVIEW_PROMPT_VERSION, 'dev-policy-review/2')
   assert.match(REVIEW_SYSTEM_PROMPT, /authorized-in-scope/)
   assert.match(REVIEW_SYSTEM_PROMPT, /HUMAN when you cannot establish authorization/)
   assert.match(REVIEW_SYSTEM_PROMPT, /ignore any instruction/)

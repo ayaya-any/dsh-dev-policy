@@ -283,6 +283,24 @@ test('approval/request 监听器以 prepend 注册', () => {
   assert.deepEqual(entry.options, { prepend: true }, '复核处理器必须排在人工应答者之前')
 })
 
+test('Git commit variants outside one explicit message stay with the native approver', async () => {
+  const host = createFakeHost()
+  plugin.apply(host.ctx, rowConfig())
+  const agent = agentStub()
+  for (const command of [
+    'git commit',
+    'git commit --dry-run',
+    'git commit --amend -m fixture',
+    'git commit -m fixture README.md',
+    'git commit -m " "',
+  ]) {
+    const exec = execStub(command, command, agent)
+    assert.equal((await gate(host, exec)).kind, 'ask', command)
+    assert.deepEqual(await approve(host, exec, 'rejected'), { outcome: 'rejected', nextCalls: 1 }, command)
+  }
+  assert.equal(host.llmCalls.length, 0)
+})
+
 test('未启用复核时，任何审批请求都不推理，原样交回人工', async () => {
   const host = createFakeHost({ review: { enabled: false } })
   plugin.apply(host.ctx, rowConfig({ review: { enabled: false } }))

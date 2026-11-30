@@ -95,6 +95,7 @@ export interface CallContext {
  * `Analysis` 逐项对应，并额外包含分析器为复合命令提供的 `units` 与 `invokesShell`。
  */
 export interface Analysis {
+  executables?: import('../security/executables.js').ExecutableIdentity[]
   /** 工具的粗粒度类别。 */
   toolKind: ToolKind
   /** 归一化后的程序名：小写、无扩展名。 */
@@ -307,6 +308,19 @@ interface Escalation {
  * 返回 `null` 表示该工具不在受管作用域内。
  */
 export function evaluateCall({ call, analysis, config, helpers = {} }: EvaluateInput): PolicyResult | null {
+  const result = evaluatePolicy({ call, analysis, config, helpers })
+  if (config.trustedPolicy) {
+    const baseline = evaluatePolicy({ call, analysis, config: config.trustedPolicy, helpers })
+    if (DECISION_RANK[baseline.decision] > DECISION_RANK[result.decision]) {
+      return { ...baseline, ruleIds: [...new Set([...baseline.ruleIds, ...result.ruleIds])],
+        escalation: 'trusted-policy-floor', message: `项目配置不能放宽可信策略：${baseline.message}` }
+    }
+  }
+  return result
+}
+
+/** 对单个完整策略求值；项目配置的可信下限由外层统一施加。 */
+function evaluatePolicy({ call, analysis, config, helpers = {} }: EvaluateInput): PolicyResult {
   const profileConfig: ProfileConfig = config?.profiles?.[call.profile] ?? {}
   const defaults: Record<string, any> = config?.defaults ?? {}
   const units = unitsOf(analysis)
@@ -321,7 +335,7 @@ export function evaluateCall({ call, analysis, config, helpers = {} }: EvaluateI
   if (matched.length > 0) {
     const ruleDecision = strictest(...matched.map((entry) => entry.rule.action))
     const primary = primaryRule(matched, ruleDecision)
-    const escalated = escalate(ruleDecision, primary.rule.match?.operation, context)
+    const escalated = escalate(ruleDecision, context)
     return makeResult(
       escalated.decision,
       ruleReason(escalated.decision),
@@ -507,12 +521,16 @@ function primaryRule(matched: RuleMatch[], decision: Decision): RuleMatch {
  * 用预设的结构性限制约束规则层的结论：可信规则可以放宽预设默认值，但在严格预设下
  * 永不允许不可信的构建，也不允许需要网络的依赖安装。
  */
-function escalate(decision: Decision, declaredOperations: unknown, context: EvaluationContext): Escalation {
+function escalate(decision: Decision, context: EvaluationContext): Escalation {
   const { call, analysis, config } = context
-  const operations = declaredOperations === undefined
-    ? context.units.flatMap((unit) => unit.operations ?? [])
-    : asArray(declaredOperations).map((value) => String(value).toLowerCase())
+  const operations = context.units.flatMap((unit) => unit.operations ?? [])
   const behavior: ProfileBehavior = config?.profiles?.[call.profile]?.behavior ?? {}
+
+  if (decision !== DECISION.DENY && NETWORK_DENIED_PRESETS.has(call.profile)
+      && analysis.requiresNetwork && operations.some((operation) => NETWORK_OPERATIONS.has(operation))) {
+    return { decision: DECISION.DENY, extra: 'network-denied-by-preset',
+      message: `\`${call.profile}\` 预设拒绝需要网络的依赖操作。` }
+  }
 
   if (decision === DECISION.ALLOW) {
     for (const operation of operations) {
@@ -696,6 +714,18 @@ function makeResult(
   context: EvaluationContext,
   extra?: string,
 ): PolicyResult {
+  // 语法是否可证明与规则/预设无关：一条匹配的子命令不能替整段不完整输入授权。
+  if (decision === DECISION.ALLOW
+      && (context.analysis.parseOk !== true || context.analysis.compound || context.analysis.dynamic)) {
+    decision = DECISION.ASK
+    reason = REASON.FALLBACK_PARSE_ERROR
+    message = '复合、动态或解析不完整的命令需要确认，允许规则不能自动放行。'
+  }
+  if (decision === DECISION.ALLOW && context.analysis.executables?.some((identity) => !identity.trusted)) {
+    decision = DECISION.ASK
+    reason = 'untrusted-executable'
+    message = '程序身份无法确认或不在可信安装目录内，需要人工确认。'
+  }
   // 原始 shell 需要人工确认。restrict 未能隐藏入口时也沿用这一最低要求。
   if (decision === DECISION.ALLOW && isRawShellTool(context.call.tool)) {
     decision = DECISION.ASK

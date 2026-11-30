@@ -136,8 +136,9 @@ export function createRuntime(options: RuntimeOptions) {
   const rowConfig = options.rowConfig ?? {}
   const logger: Logger = options.logger ?? { warn: () => {}, info: () => {} }
   const environment = options.environment ?? {}
-  const dshHome = environment.dshHome ?? ''
-  const userProfile = environment.userProfile ?? ''
+  const userProfile = environment.userProfile || homedir()
+  // Desktop does not always export DSH_HOME. Use the same default for config and audit.
+  const dshHome = environment.dshHome || join(userProfile, '.dsh')
 
   /** 以宿主执行对象为键的决策快照。 */
   const snapshots = new WeakMap<object, Record<string, any>>()
@@ -200,13 +201,12 @@ export function createRuntime(options: RuntimeOptions) {
    * 解析审计目录。
    */
   function resolveAuditDirectory(): string {
-    const home = dshHome || join(homedir(), '.dsh')
     const configured = readConfigValue('audit', 'dir')
     if (typeof configured === 'string' && configured.trim() !== '') {
       // 配置里的相对目录锚定在 DSH 主目录，绝不锚定在宿主恰好所处的工作目录。
-      return isAbsolute(configured) ? configured : resolve(home, configured)
+      return isAbsolute(configured) ? configured : resolve(dshHome, configured)
     }
-    return resolve(home, 'dev-policy', 'audit')
+    return resolve(dshHome, 'dev-policy', 'audit')
   }
 
   /**
@@ -471,6 +471,7 @@ export function createRuntime(options: RuntimeOptions) {
       : ['workspace-write']
 
     const verdict = evaluateReviewEligibility({
+      command,
       tool: result.call.tool,
       decision: result.decision,
       reason: result.reason,
@@ -560,6 +561,7 @@ export function createRuntime(options: RuntimeOptions) {
   ): Record<string, any> {
     return {
       command: typeof exec?.arguments?.command === 'string' ? exec.arguments.command : '',
+      argumentsJson: JSON.stringify(exec?.arguments ?? {}),
       configRevision: result.call.policyRevision,
       workspaceRoot,
       decision: result.decision,
@@ -572,6 +574,22 @@ export function createRuntime(options: RuntimeOptions) {
       review,
       at: Date.now(),
     }
+  }
+
+  /** 原始 shell 也将人工批准绑定到同一组参数、配置、工作区和程序文件。 */
+  function revalidateShellExec(exec: any, snapshot: any): { reason: string; code: string } | null {
+    const workspaceRoot = resolveStatusWorkspace(exec)
+    const loaded = configFor(workspaceRoot)
+    if (workspaceRoot !== snapshot.workspaceRoot || loaded.revision !== snapshot.configRevision
+        || sandboxModeForSession(exec?.agent?.session) !== snapshot.sandboxMode
+        || JSON.stringify(exec?.arguments ?? {}) !== snapshot.argumentsJson) {
+      return { code: 'DEV_POLICY_STALE_SNAPSHOT', reason: '审批之后调用参数、工作区、配置或沙箱发生了变化。' }
+    }
+    const current = analyseExecCommand(snapshot.command, { workspaceRoot, trustedToolRoots: loaded.config?.tools?.trustedRoots })
+    if (!sameFacts(current.executables ?? [], snapshot.analysis?.executables ?? [])) {
+      return { code: 'DEV_POLICY_STALE_EXECUTABLE', reason: '审批之后程序身份发生了变化，该调用需要重新审批。' }
+    }
+    return null
   }
 
   /** 把复核结论投影成审批卡片可展示的脱敏字段。 */
@@ -622,6 +640,7 @@ export function createRuntime(options: RuntimeOptions) {
     const current = analysisFacts(analyseExecCommand(command, {
       workspaceRoot,
       isDirectory: loaded.config?.isDirectory,
+      trustedToolRoots: loaded.config?.tools?.trustedRoots,
     }))
     if (!sameFacts(current, snapshot.analysis)) {
       return { code: 'DEV_POLICY_REVIEW_STALE_CALL', reason: '命令的目标或效果与复核时不一致，该调用需要重新审批。' }
@@ -709,7 +728,8 @@ export function createRuntime(options: RuntimeOptions) {
     const configured = configFor(workspaceRoot)
     if (isRawShellTool(toolName) || toolName === 'dev_exec') {
       const command = typeof args?.command === 'string' ? args.command : ''
-      return analyseExecCommand(command, { workspaceRoot, isDirectory: configured.config?.isDirectory })
+      return analyseExecCommand(command, { workspaceRoot, isDirectory: configured.config?.isDirectory,
+        trustedToolRoots: configured.config?.tools?.trustedRoots })
     }
     return analyseFsCall(toolName, args ?? {}, { workspaceRoot })
   }
@@ -923,8 +943,8 @@ export function createRuntime(options: RuntimeOptions) {
    * 不执行命令，只复现一条命令的决策。
    */
   function explainCommand(command: string, workspaceRoot: string): Record<string, any> {
-    const analysis = analyseExecCommand(command, { workspaceRoot })
     const loaded = configFor(workspaceRoot)
+    const analysis = analyseExecCommand(command, { workspaceRoot, trustedToolRoots: loaded.config?.tools?.trustedRoots })
     const identity = identityFor(undefined, workspaceRoot)
     const call = callContextFor(undefined, identity, 'dev_exec')
     // 同 `decide`：受管入口总会得到结果。
@@ -1039,6 +1059,7 @@ export function createRuntime(options: RuntimeOptions) {
     snapshot: { get: getSnapshot, set: setSnapshot, clear: clearSnapshot },
     /** 组装 `dev_exec` 的决策快照（闸门、守卫与审计共用）。 */
     snapshotFor,
+    revalidateShellExec,
     /** AI 复核：资格判定、审批应答、守卫复核与状态投影。 */
     review: {
       prepare: (input: { exec: any; analysis: Analysis; result: PolicyResult; workspaceRoot: string }) => prepareReview(input),
@@ -1137,6 +1158,7 @@ function analysisFacts(analysis: Analysis): Record<string, any> {
   const extended = analysis as Analysis & { invokesShell?: boolean }
   return {
     executable: extended.executable ?? null,
+    executables: extended.executables ?? [],
     subcommand: extended.subcommand ?? null,
     operations: [...(extended.operations ?? [])],
     targets: [...(extended.targets ?? [])],

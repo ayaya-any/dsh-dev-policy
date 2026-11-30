@@ -12,10 +12,10 @@
  */
 
 import assert from 'node:assert/strict'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import test from 'node:test'
+import test, { mock } from 'node:test'
 
 import { loadPolicyConfig } from '../../src/config/load.js'
 import { analyseExecCommand, analyseFsCall } from '../../src/policy/classify.js'
@@ -232,9 +232,10 @@ function evaluate(input: { call: CallContext; analysis: Analysis; config: Record
   return result
 }
 
-/** 分析并评估一条 `dev_exec` 命令。 */
+/** 预设/操作分类测试使用已确认身份的程序事实；真实程序查找另由回归测试覆盖。 */
 function decideCommand(command: string, overrides: Partial<CallContext> = {}): PolicyResult {
   const analysis = analyseExecCommand(command, { workspaceRoot: WORKSPACE })
+  analysis.executables = analysis.executables?.map((identity) => ({ ...identity, trusted: true }))
   return evaluate({ call: callContext(overrides), analysis, config: loaded.config })
 }
 
@@ -268,6 +269,323 @@ test('shipped configuration parses and validates with no errors', () => {
   assert.equal(loaded.config.profile, 'windows-dev')
   assert.ok(loaded.config.policy.maxTimeoutMs >= loaded.config.policy.timeoutMs)
   assert.deepEqual(loaded.config.workspace.trustedRoots, [])
+})
+
+test('Desktop without DSH_HOME loads global policy from the user profile', async () => {
+  const profile = mkdtempSync(join(tmpdir(), 'dsh-desktop-profile-'))
+  try {
+    const configDir = join(profile, '.dsh', 'dev-policy')
+    mkdirSync(configDir, { recursive: true })
+    writeFileSync(join(configDir, 'config.yaml'), 'profile: windows-build\naudit: { enabled: false }\n')
+    const { createRuntime } = await import('../../src/core/runtime.js')
+    const runtime = createRuntime({
+      ctx: createFakeHost().ctx,
+      environment: { dshHome: '', userProfile: profile },
+    })
+    assert.equal(runtime.configFor(WORKSPACE).config.profile, 'windows-build')
+    assert.equal(runtime.configFor(WORKSPACE).config.audit.enabled, false)
+    assert.equal(runtime.auditDirectory, join(configDir, 'audit'))
+  } finally {
+    rmSync(profile, { recursive: true, force: true })
+  }
+})
+
+test('[regression] project ask rules cannot weaken trusted denials', () => {
+  const workspace = mkdtempSync(join(tmpdir(), 'dsh-project-floor-'))
+  try {
+    for (const entry of [
+      { profile: 'windows-dev', command: 'git reset --hard', operation: 'git-hard-reset' },
+      { profile: 'windows-strict', command: 'npm install example-package', operation: 'dependency-install' },
+    ]) {
+      writeFileSync(join(workspace, '.dsh-dev-policy.yaml'),
+        `rules:\n  - id: project-ask\n    priority: 1\n    action: ask\n    match: { tool: dev_exec, operation: ${entry.operation} }\n`)
+      const policy = loadPolicyConfig({ workspaceRoot: workspace, rowConfig: { profile: entry.profile }, useCache: false })
+      assert.deepEqual(policy.errors, [])
+      const result = evaluate({
+        call: callContext({ workspaceRoot: workspace, profile: entry.profile }),
+        analysis: analyseExecCommand(entry.command, { workspaceRoot: workspace }),
+        config: policy.config,
+      })
+      assert.equal(result.decision, 'deny', `${entry.command}: 项目只能收紧`)
+    }
+  } finally {
+    rmSync(workspace, { recursive: true, force: true })
+  }
+})
+
+test('[regression] explicit rules cannot relax strict network denials', () => {
+  for (const action of ['allow', 'ask']) {
+    const policy = loadPolicyConfig({ workspaceRoot: WORKSPACE, rowConfig: {
+      profile: 'windows-strict', rules: [{ id: 'install-rule', priority: 1, action, match: { operation: 'dependency-install' } }],
+    }, useCache: false })
+    assert.deepEqual(policy.errors, [])
+    const result = evaluate({ call: callContext({ profile: 'windows-strict' }),
+      analysis: analyseExecCommand('npm install example-package', { workspaceRoot: WORKSPACE }), config: policy.config })
+    assert.equal(result.decision, 'deny', action)
+  }
+})
+
+test('[regression] allow rules cannot auto-approve incomplete or compound commands', () => {
+  const config = cloneConfig(loaded.config)
+  config.rules = [{ id: 'allow-status', action: 'allow', match: { executable: 'git', subcommand: 'status' } }]
+  for (const command of ['git status; git reset --hard', 'git status; git diff', 'git status $value', 'git status > status.txt']) {
+    const result = evaluate({ call: callContext(), analysis: analyseExecCommand(command, { workspaceRoot: WORKSPACE }), config })
+    assert.notEqual(result.decision, 'allow', command)
+  }
+})
+
+test('[regression] untrusted executable paths cannot inherit git or tool-info allow', async () => {
+  const workspace = mkdtempSync(join(tmpdir(), 'dsh-executable-'))
+  const trusted = join(workspace, 'trusted')
+  const untrusted = join(workspace, 'untrusted')
+  mkdirSync(trusted)
+  mkdirSync(untrusted)
+  for (const name of ['git.exe', 'arbitrary.exe']) writeFileSync(join(untrusted, name), '')
+  writeFileSync(join(trusted, 'git.exe'), '')
+  try {
+    const { createRuntime } = await import('../../src/core/runtime.js')
+    const host = createFakeHost()
+    const runtime = createRuntime({ ctx: host.ctx, rowConfig: { audit: { enabled: false }, tools: { trustedRoots: [trusted] } } })
+    for (const command of [
+      `"${join(untrusted, 'git.exe')}" status`,
+      `"${join(untrusted, 'arbitrary.exe')}" --version`,
+      './git.exe status',
+    ]) {
+      const result = runtime.management.explainCommand(command, workspace)
+      assert.equal(result.decision, 'ask', command)
+    }
+    assert.equal(runtime.management.explainCommand(`"${join(trusted, 'git.exe')}" status`, workspace).decision, 'allow')
+  } finally {
+    rmSync(workspace, { recursive: true, force: true })
+  }
+})
+
+test('[regression] persistent terminals require approval and retain host decisions', async () => {
+  const host = createFakeHost()
+  plugin.apply(host.ctx, { audit: { enabled: false } })
+  const gate = host.listeners.get('tools/pre-execute')
+  for (const name of ['pwsh_persistent', 'bash_persistent', 'terminal']) {
+    const exec = { name, callId: name, arguments: { command: 'git status' }, agent: agentStub() }
+    assert.equal((await gate(exec, async () => ({ kind: 'allow' }))).kind, 'ask', name)
+    for (const kind of ['ask', 'deny', 'cancel']) {
+      const downstream = { kind, reason: 'host decision' }
+      assert.deepEqual(await gate(exec, async () => downstream), downstream)
+    }
+    assert.equal((await gate({ ...exec, arguments: { command: 'git credential fill' } },
+      async () => ({ kind: 'allow' }))).kind, 'deny', `${name}: 保留硬拒绝`)
+  }
+})
+
+test('[regression] persistent terminals stay with the host when policy is not selected', async () => {
+  const host = createFakeHost({ preset: 'workspace-write' })
+  plugin.apply(host.ctx, { audit: { enabled: false } })
+  const gate = host.listeners.get('tools/pre-execute')
+  for (const name of ['pwsh_persistent', 'bash_persistent', 'terminal']) {
+    const downstream = { kind: 'allow' }
+    assert.deepEqual(await gate({ name, arguments: { command: 'git status' }, agent: agentStub() }, async () => downstream), downstream)
+  }
+})
+
+test('[regression] PATH shadowing and scripts cannot be auto-approved by an allow rule', async () => {
+  const workspace = mkdtempSync(join(tmpdir(), 'dsh-path-shadow-'))
+  const trusted = join(workspace, 'trusted')
+  const untrusted = join(workspace, 'untrusted')
+  mkdirSync(trusted)
+  mkdirSync(untrusted)
+  writeFileSync(join(trusted, 'git.exe'), '')
+  writeFileSync(join(untrusted, 'git.exe'), '')
+  const oldPath = process.env.PATH
+  try {
+    process.env.PATH = `${untrusted};${trusted}`
+    const { createRuntime } = await import('../../src/core/runtime.js')
+    const runtime = createRuntime({ ctx: createFakeHost().ctx, rowConfig: {
+      audit: { enabled: false }, tools: { trustedRoots: [trusted] },
+      rules: [{ id: 'allow-git', priority: 1, action: 'allow', match: { executable: 'git' } }],
+    } })
+    assert.equal(runtime.management.explainCommand('git status', workspace).decision, 'ask')
+    process.env.PATH = trusted
+    assert.equal(runtime.management.explainCommand('git status', workspace).decision, 'allow')
+    writeFileSync(join(trusted, 'git.ps1'), '')
+    assert.equal(runtime.management.explainCommand('git status', workspace).decision, 'ask', '脚本可能遮蔽 exe')
+  } finally {
+    if (oldPath === undefined) delete process.env.PATH
+    else process.env.PATH = oldPath
+    rmSync(workspace, { recursive: true, force: true })
+  }
+})
+
+test('[regression] dev_exec rejects executable replacement after approval', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'dsh-executable-stale-'))
+  const executable = join(directory, 'git.exe')
+  writeFileSync(executable, 'original')
+  try {
+    const host = createFakeHost()
+    plugin.apply(host.ctx, { audit: { enabled: false }, tools: { trustedRoots: [directory] } })
+    const exec = { name: 'dev_exec', callId: 'executable-stale',
+      arguments: { description: 'd', command: `"${executable}" status` }, agent: agentStub() }
+    const gate = host.listeners.get('tools/pre-execute')
+    assert.equal((await gate(exec, async () => ({ kind: 'allow' }))).kind, 'allow')
+    writeFileSync(executable, 'replacement with different contents')
+    const tool = host.registered.find((definition) => definition.name === 'dev_exec')
+    await assert.rejects(() => tool.execute(exec.arguments, exec), /程序.*变化|身份.*变化/)
+    assert.equal(host.calls.length, 0, '未解析执行规格或启动进程')
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+test('[regression] relative executables remain manual and reject replacement after approval', async () => {
+  const workspace = mkdtempSync(join(tmpdir(), 'dsh-relative-stale-'))
+  const executable = join(workspace, 'git.exe')
+  writeFileSync(executable, 'original')
+  try {
+    const host = createFakeHost()
+    host.services.workingDirectory = { get: () => workspace, ensure: async () => workspace }
+    host.services.sandboxPolicy = { defaultMode: 'workspace-write', workspaceRoot: workspace,
+      resolve: () => ({ mode: 'workspace-write', workspaceRoot: workspace }) }
+    plugin.apply(host.ctx, { audit: { enabled: false }, tools: { trustedRoots: [workspace] } })
+    const exec = { name: 'dev_exec', callId: 'relative-stale',
+      arguments: { description: 'd', command: './git.exe status' }, agent: agentStub() }
+    assert.equal((await host.listeners.get('tools/pre-execute')(exec, async () => ({ kind: 'allow' }))).kind, 'ask')
+    writeFileSync(executable, 'changed after the human approved')
+    const tool = host.registered.find((definition) => definition.name === 'dev_exec')
+    await assert.rejects(() => tool.execute(exec.arguments, exec), /程序身份发生了变化/)
+    assert.equal(host.calls.length, 0)
+  } finally {
+    rmSync(workspace, { recursive: true, force: true })
+  }
+})
+
+test('[regression] extensionless paths track executable replacement after approval', async () => {
+  const workspace = mkdtempSync(join(tmpdir(), 'dsh-extensionless-stale-'))
+  const executable = join(workspace, 'git.exe')
+  try {
+    const host = createFakeHost()
+    host.services.workingDirectory = { get: () => workspace, ensure: async () => workspace }
+    host.services.sandboxPolicy = { defaultMode: 'workspace-write', workspaceRoot: workspace,
+      resolve: () => ({ mode: 'workspace-write', workspaceRoot: workspace }) }
+    plugin.apply(host.ctx, { audit: { enabled: false }, tools: { trustedRoots: [workspace] } })
+    for (const command of ['./git status', `"${join(workspace, 'git')}" status`]) {
+      writeFileSync(executable, 'original')
+      const exec = { name: 'dev_exec', callId: command, arguments: { description: 'd', command }, agent: agentStub() }
+      await host.listeners.get('tools/pre-execute')(exec, async () => ({ kind: 'allow' }))
+      writeFileSync(executable, 'changed after approval')
+      const tool = host.registered.find((definition) => definition.name === 'dev_exec')
+      await assert.rejects(() => tool.execute(exec.arguments, exec), /程序身份发生了变化/, command)
+      assert.equal(host.calls.length, 0)
+    }
+  } finally {
+    rmSync(workspace, { recursive: true, force: true })
+  }
+})
+
+test('[regression] raw shells and persistent terminals reject executable replacement after approval', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'dsh-raw-stale-'))
+  const executable = join(directory, 'git.exe')
+  try {
+    const host = createFakeHost()
+    plugin.apply(host.ctx, { audit: { enabled: false }, tools: { trustedRoots: [directory] } })
+    for (const name of ['pwsh', 'pwsh_persistent', 'bash_persistent', 'terminal']) {
+      writeFileSync(executable, 'original')
+      const exec = { name, callId: name, arguments: { command: `"${executable}" status` }, agent: agentStub() }
+      assert.equal((await host.listeners.get('tools/pre-execute')(exec, async () => ({ kind: 'allow' }))).kind, 'ask')
+      assert.equal(host.guards[0](exec), undefined)
+      writeFileSync(executable, 'changed after approval')
+      assert.ok(host.guards[0](exec), `${name}: 批准后换程序必须拒绝`)
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+test('[regression] dev_exec refuses changed PATH resolution after approval', async () => {
+  const workspace = mkdtempSync(join(tmpdir(), 'dsh-path-stale-'))
+  const first = join(workspace, 'first')
+  const second = join(workspace, 'second')
+  mkdirSync(first)
+  mkdirSync(second)
+  writeFileSync(join(first, 'git.exe'), '')
+  writeFileSync(join(second, 'git.exe'), '')
+  const oldPath = process.env.PATH
+  try {
+    process.env.PATH = first
+    const host = createFakeHost()
+    plugin.apply(host.ctx, { audit: { enabled: false }, tools: { trustedRoots: [workspace] } })
+    const exec = { name: 'dev_exec', callId: 'path-stale', arguments: { description: 'd', command: 'git status' }, agent: agentStub() }
+    assert.equal((await host.listeners.get('tools/pre-execute')(exec, async () => ({ kind: 'allow' }))).kind, 'allow')
+    process.env.PATH = second
+    const tool = host.registered.find((definition) => definition.name === 'dev_exec')
+    await assert.rejects(() => tool.execute(exec.arguments, exec), /程序身份发生了变化/)
+    assert.equal(host.calls.length, 0)
+  } finally {
+    if (oldPath === undefined) delete process.env.PATH
+    else process.env.PATH = oldPath
+    rmSync(workspace, { recursive: true, force: true })
+  }
+})
+
+test('[regression] executable junctions cannot escape a trusted installation root', async () => {
+  const workspace = mkdtempSync(join(tmpdir(), 'dsh-tool-junction-'))
+  const trusted = join(workspace, 'trusted')
+  const outside = join(workspace, 'outside')
+  mkdirSync(trusted)
+  mkdirSync(outside)
+  writeFileSync(join(outside, 'git.exe'), '')
+  try {
+    symlinkSync(outside, join(trusted, 'link'), 'junction')
+    const { createRuntime } = await import('../../src/core/runtime.js')
+    const runtime = createRuntime({ ctx: createFakeHost().ctx, rowConfig: {
+      audit: { enabled: false }, tools: { trustedRoots: [trusted] },
+    } })
+    assert.equal(runtime.management.explainCommand(`"${join(trusted, 'link', 'git.exe')}" status`, workspace).decision, 'ask')
+  } finally {
+    rmSync(workspace, { recursive: true, force: true })
+  }
+})
+
+test('[regression] a link cannot lend git identity to a different trusted executable', async () => {
+  const workspace = mkdtempSync(join(tmpdir(), 'dsh-tool-alias-'))
+  const trusted = join(workspace, 'trusted')
+  mkdirSync(trusted)
+  const actual = join(trusted, 'different.exe')
+  const alias = join(workspace, 'git.exe')
+  writeFileSync(actual, '')
+  writeFileSync(alias, '')
+  // Windows 文件 symlink 需要本机未授予的权限；仅替换 realpath 接缝，其余查找/策略走真实代码。
+  const realpath = realpathSync.native
+  const link = mock.method(realpathSync, 'native', (value: any) =>
+    String(value).toLowerCase() === alias.toLowerCase() ? actual : realpath(value))
+  try {
+    const { createRuntime } = await import('../../src/core/runtime.js')
+    const runtime = createRuntime({ ctx: createFakeHost().ctx, rowConfig: {
+      audit: { enabled: false }, tools: { trustedRoots: [trusted] },
+    } })
+    assert.equal(runtime.management.explainCommand(`"${alias}" status`, workspace).decision, 'ask')
+  } finally {
+    link.mock.restore()
+    rmSync(workspace, { recursive: true, force: true })
+  }
+})
+
+test('[regression] dev_exec binds a verified PATH executable to its absolute path', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'dsh-executable-pin-'))
+  const executable = join(directory, 'git.exe')
+  writeFileSync(executable, '')
+  const oldPath = process.env.PATH
+  try {
+    process.env.PATH = directory
+    const host = createFakeHost()
+    plugin.apply(host.ctx, { audit: { enabled: false }, tools: { trustedRoots: [directory] } })
+    const exec = { name: 'dev_exec', callId: 'executable-pin',
+      arguments: { description: 'd', command: 'git status' }, agent: agentStub() }
+    assert.equal((await host.listeners.get('tools/pre-execute')(exec, async () => ({ kind: 'allow' }))).kind, 'allow')
+    await host.registered.find((definition) => definition.name === 'dev_exec').execute(exec.arguments, exec)
+    assert.equal(host.calls[0].command.toLowerCase(), `& '${executable.replace(/'/g, "''")}' 'status'`.toLowerCase())
+  } finally {
+    if (oldPath === undefined) delete process.env.PATH
+    else process.env.PATH = oldPath
+    rmSync(directory, { recursive: true, force: true })
+  }
 })
 
 test('git read-only commands are allowed by the default preset', () => {
@@ -629,7 +947,7 @@ test('dev_exec runs through the host shell with the sandbox policy and preset di
   assert.equal(typeof value.durationMs, 'number')
 
   const request = host.calls[0]
-  assert.equal(request.command, 'git status')
+  assert.match(request.command, /^& '[A-Z]:.*\\git\.exe' 'status'$/i)
   assert.equal(request.workdir, WORKSPACE)
   assert.deepEqual(request.sandboxPolicy, { mode: 'workspace-write', workspaceRoot: WORKSPACE })
   assert.ok(request.env.CARGO_HOME.includes('.dsh-work'), 'cargo home 被重定向到工作区内')

@@ -36,8 +36,7 @@
    npm test
    ```
 
-   这同时验证 Host 与 Client 的 TypeScript 构建、以及 196 项测试（含审批卡片动作、复核展示与
-   会话归属）。
+   这同时验证 Host、Client 构建和全部自动化测试，包括审批动作、复核展示和会话归属。
 
 2. **桌面应用带远程调试端口重启**。Desktop 在激活时快照已加载的模块，客户端产物改动只有重启后
    才进入页面：
@@ -135,7 +134,7 @@ node scripts/acceptance/approval-card.mjs run --actions cancel,reject,allow --co
 ```
 
 把这三次动作的结果填入
-[设计文档第 6 节的「审批卡片实机验收记录」](../auto-approval-design.md#第四阶段审批卡片实机验收记录待填)，
+[设计文档第 6 节的「实机验收记录」](../auto-approval-design.md#第四阶段实机验收记录)，
 并写明：DSH 版本、Profile、测试会话、模型、`npm test` 的用例数、证据目录。
 
 ## 6. 选择器覆盖

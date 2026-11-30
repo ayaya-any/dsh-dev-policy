@@ -21,6 +21,7 @@ import {
 } from '../core/contracts.js'
 import { analyseShellCommand } from '../parser/powershell.js'
 import { resolveTarget } from '../security/paths.js'
+import { resolveExecutableIdentity } from '../security/executables.js'
 
 /** 会执行编译器或构建系统的程序；包装器适配器用它来决定内部的分类。 */
 const BUILD_PROGRAMS = new Set([
@@ -35,6 +36,8 @@ const BUILD_PROGRAMS = new Set([
  * `defaultIsDirectory` 与 `defaultExists`。
  */
 export interface AnalyseOptions {
+  /** 可信部署配置的额外程序安装根；不使用工作区信任代替程序信任。 */
+  trustedToolRoots?: readonly string[]
   /** 会话工作区根目录，用于解析目标路径并判断是否越界。 */
   workspaceRoot: string
   /** 可选的目录判断函数。 */
@@ -206,7 +209,7 @@ export function analyseExecCommand(command: string, options: AnalyseOptions): An
   if (parsed.dynamic) warnings.push('命令里使用了变量或生成的文本，因此只能给出保守判定。')
   if (parsed.invokesShell) warnings.push('命令启动了另一个 shell，或执行了生成的文本。')
 
-  return aggregate({
+  const analysis = aggregate({
     toolKind: TOOL_KIND.EXEC,
     units,
     parseOk: parsed.parseOk !== false && units.length > 0,
@@ -219,6 +222,8 @@ export function analyseExecCommand(command: string, options: AnalyseOptions): An
     executable: units[0]?.executable ?? null,
     subcommand: units[0]?.subcommand ?? null,
   })
+  return { ...analysis, executables: parsed.statements.map((statement) =>
+    resolveExecutableIdentity(statement.program ?? '', options.trustedToolRoots, options.workspaceRoot)) }
 }
 
 /** 只用来询问工具自身信息的参数。 */

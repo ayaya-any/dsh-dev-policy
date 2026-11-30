@@ -46,11 +46,11 @@
 > 连接 Desktop 自身渲染进程，完成三个动作并从多帧 zstd 会话日志与插件审计里核对原生结论；
 > 也可以按下面步骤人工执行。
 
-- [ ] **加载构建。** 在测试通过后启动或重启已链接当前工作区的 DSH Desktop `0.2.2-rc.5`。使用独立标准模式测试会话，选中「开发策略审查」，确认已加载正式卡片。
-- [ ] **触发取消。** 让 Agent 仅调用一次原始 `pwsh`，命令为 `git --version`。等待卡片出现并核对命令预览，点击正式的「取消当前回合」。观察待答卡片撤回及回合停止。
-- [ ] **核对原生审计。** 从 `approval/asked` 取该调用的审批 ID 和 `callId`。确认同一审批 ID 恰有一条 `approval/decided`，且 `outcome` 为 `cancelled`。以同一 `callId` 核对 `tool/result` 或插件审计的 `ABORTED_BEFORE_DISPATCH`，确认没有 Git 版本输出。
-- [ ] **复查拒绝语义。** 用新请求点击「拒绝」，核对 `rejected` 和 `APPROVAL_REJECTED`。验证「允许一次」仍能为新请求返回 Git 版本。
-- [ ] **登记证据。** 记录实际 Desktop 版本、Profile、测试会话、测试总数，以及上述三个动作对应的原生结论与执行结果。将正式按钮的验证结果补入 [自动审批设计文档的验收记录](../../auto-approval-design.md)。
+- [x] **加载构建。** 在测试通过后启动或重启已链接当前工作区的 DSH Desktop `0.2.2-rc.5`。使用独立标准模式测试会话，选中「开发策略审查」，确认已加载正式卡片。
+- [x] **触发取消。** 让 Agent 仅调用一次原始 `pwsh`，命令为 `git --version`。等待卡片出现并核对命令预览，点击正式的「取消当前回合」。观察待答卡片撤回及回合停止。
+- [x] **核对原生审计。** 从 `approval/asked` 取该调用的审批 ID 和 `callId`。确认同一审批 ID 恰有一条 `approval/decided`，且 `outcome` 为 `cancelled`。以同一 `callId` 核对 `tool/result` 或插件审计的 `ABORTED_BEFORE_DISPATCH`，确认没有 Git 版本输出。
+- [x] **复查拒绝语义。** 用新请求点击「拒绝」，核对 `rejected` 和 `APPROVAL_REJECTED`。验证「允许一次」仍能为新请求返回 Git 版本。
+- [x] **登记证据。** 记录实际 Desktop 版本、Profile、测试会话、测试总数，以及上述三个动作对应的原生结论与执行结果。将正式按钮的验证结果补入 [自动审批设计文档的验收记录](../../auto-approval-design.md)。
 
 ## 实施记录（2026-11-27）
 
@@ -61,4 +61,4 @@
 - [客户端测试](../../../tests/unit/client-approval.test.ts) 共 22 项通过，其中 12 项覆盖取消：多会话隔离、提交互斥、绑定替换、取消失败重试、宿主撤回、迟到结果、降级卡片与键盘。
 - 全仓 `npm test` 196 项通过；Host 与 Client 的 TypeScript strict 构建无错。
 
-任务 3 仍待执行：需要在重启后的 DSH Desktop `0.2.2-rc.5` 里用正式卡片验收，并按「登记证据」把原生结论与执行结果补入 [自动审批设计文档的验收记录](../../auto-approval-design.md)。自动化测试只覆盖「按钮 → 原生方法」的调用关系，不能替代宿主侧 `approval/asked` / `approval/decided` / `tool/result` 的实机观察。
+任务 3 于 2026-11-30 完成。正式卡片的三项操作均与原生审批、工具结果及插件审计一致。见[实机验收记录](../../auto-approval-design.md#第四阶段实机验收记录)。

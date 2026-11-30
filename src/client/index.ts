@@ -315,7 +315,7 @@ window.__ModuleLoader__.load({
         'approval.profile': '预设',
         'approval.recordedAt': '记录时间',
         'approval.callId': '调用标识',
-        'approval.aiReview': '未启用 AI 复核',
+        'approval.aiReview': '暂无 AI 复核结论',
         'approval.review': 'AI 复核',
         'approval.reviewStatus': '复核状态',
         'approval.reviewApproved': '已自动批准',
@@ -422,7 +422,7 @@ window.__ModuleLoader__.load({
         'approval.profile': 'Preset',
         'approval.recordedAt': 'Recorded at',
         'approval.callId': 'Call ID',
-        'approval.aiReview': 'AI review is not enabled',
+        'approval.aiReview': 'No AI review result for this request',
         'approval.review': 'AI review',
         'approval.reviewStatus': 'Review status',
         'approval.reviewApproved': 'Approved automatically',
@@ -2365,7 +2365,7 @@ window.__ModuleLoader__.load({
      * 详情：完整参数、操作列表、沙箱、预设、Host 原因码等。
      *
      * 环境变量只按 Host 给的布尔值写「会修改环境变量」，绝不展示变量名或取值。
-     * 没有 AI 复核结论时明确写「未启用 AI 复核」；有结论时由独立的复核分区展示。
+     * 无结论只代表本次调用没有结果；有结论时由独立的复核分区展示。
      */
     function ApprovalDetails(props: any): any {
       const context: ApprovalContextValue | null = useApprovalContext()

@@ -1222,7 +1222,7 @@ test('AI 复核：摘要说明人工接手依据，分区展示脱敏结论', as
   assert.match(expanded, /15000 ms/, '展示推理耗时')
 })
 
-test('AI 复核：没有结论或字段畸形时整段不渲染，详情仍说明未启用', async () => {
+test('AI 复核：缺少结论时不推断部署是否启用', async () => {
   for (const aiReview of [null, undefined, { reason: '没有 status' }, 'boom', []]) {
     const runtime = testRuntime()
     const { impl } = fetchRecorder({ ok: true, found: true, callId: 'call-1', decision: 'ask', aiReview })
@@ -1243,7 +1243,7 @@ test('AI 复核：没有结论或字段畸形时整段不渲染，详情仍说�
     assert.ok(details, '缺少详情入口')
     details.props.onClick()
     runtime.flush()
-    assert.match(textOf(runtime.flush()), /未启用 AI 复核/, '详情必须如实说明未启用复核')
+    assert.match(textOf(runtime.flush()), /暂无 AI 复核结论/, '详情只描述当前调用缺少结论')
   }
 })
 

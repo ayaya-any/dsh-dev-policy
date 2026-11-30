@@ -15,7 +15,7 @@
 import { createRuntime } from './core/runtime.js'
 import { DECISION, type Analysis, type PolicyResult } from './core/contracts.js'
 import { createDevExecTool } from './executor/dev-exec.js'
-import { isManagedTool, isRawShellTool } from './policy/catalog.js'
+import { isManagedTool, isRawShellTool, RAW_SHELL_TOOLS } from './policy/catalog.js'
 import { registerPromptSections } from './prompt/sections.js'
 import { createManagementTools } from './tools/management.js'
 import { registerSettingsRoutes } from './api/settings-routes.js'
@@ -107,10 +107,10 @@ export function apply(ctx: any, config: Record<string, unknown> = {}): void {
     }
 
     // 快照把审批绑定到这次确切的调用与这个确切的配置版本。
-    if (toolName === 'dev_exec') {
+    if (toolName === 'dev_exec' || isRawShellTool(toolName)) {
       // AI 复核只处理「本插件把宿主 `allow` 提升为原生 `ask`」这一小部分请求；
       // 规则直接放行与硬拒绝都不会发起任何推理。
-      const escalated = result.decision === DECISION.ASK && downstream.kind === 'allow'
+      const escalated = toolName === 'dev_exec' && result.decision === DECISION.ASK && downstream.kind === 'allow'
       const review = escalated
         ? runtime.review.prepare({ exec, analysis, result, workspaceRoot })
         : { eligible: false, reason: 'review-not-escalated', turn: null, fingerprint: '' }
@@ -147,13 +147,13 @@ export function apply(ctx: any, config: Record<string, unknown> = {}): void {
     const toolName = String(exec?.name ?? '')
     if (!isManagedTool(toolName)) return undefined
     if (!runtime.isPolicyActive(exec)) return undefined
-    if (toolName !== 'dev_exec') return undefined
+    if (toolName !== 'dev_exec' && !isRawShellTool(toolName)) return undefined
     const snapshot = runtime.snapshot.get(exec)
     if (!snapshot) {
       // 没有决策就进入分发，说明闸门没有运行（或决策已被丢弃）：宁可拒绝，也不执行
       // 未经校验的调用。
       return {
-        reason: 'dev_exec 在没有开发策略决策的情况下进入分发阶段，因此被拒绝。',
+        reason: `${toolName} 在没有开发策略决策的情况下进入分发阶段，因此被拒绝。`,
         info: { name: 'DevPolicyError', code: 'DEV_POLICY_MISSING_SNAPSHOT' },
       }
     }
@@ -166,6 +166,10 @@ export function apply(ctx: any, config: Record<string, unknown> = {}): void {
         reason: '策略决策之后命令发生了变化，因此该调用被拒绝。',
         info: { name: 'DevPolicyError', code: 'DEV_POLICY_STALE_SNAPSHOT' },
       }
+    }
+    if (isRawShellTool(toolName)) {
+      const denial = runtime.revalidateShellExec(exec, snapshot)
+      return denial ? { reason: denial.reason, info: { name: 'DevPolicyError', code: denial.code } } : undefined
     }
     // AI 复核通过之后，用当前事实复核一次：配置、工作区、沙箱或关键目标事实有变化时
     // 结束该次调用，后续操作重新审批（设计 §3.2.4）。
@@ -259,7 +263,7 @@ export function apply(ctx: any, config: Record<string, unknown> = {}): void {
       const mode = profileConfig.shellTools ?? runtime.configFor(workspaceRoot).config?.policy?.shellTools ?? 'ask'
       if (mode !== 'restrict') return
       const registered = new Set((safeGet(ctx, 'tools')?.definitions?.() ?? []).map((definition: any) => String(definition?.name ?? '')))
-      const denyList = ['pwsh', 'bash', 'shell', 'run_code', 'powershell', 'pwsh_persistent', 'bash_persistent', 'terminal']
+      const denyList = RAW_SHELL_TOOLS
         .filter((toolName: string) => registered.has(toolName))
       if (denyList.length === 0) return
       const dispose = agent.ctx.tools.restrict({ deny: denyList })

@@ -8,7 +8,7 @@
 - **受控执行** —— `dev_exec` 只接受一条静态命令，在启动任何进程之前重新校验决策，并原样返回
   宿主给出的退出码、超时、取消与沙箱事实。
 - **可选 AI 复核** —— 默认关闭；部署显式配置 Provider/模型后，只对固定的极少数动作（目前是
-  `git commit`）在原生审批链里做一次结构化复核，任何失败都回落人工。
+  `git commit -m <消息>`）在原生审批链里做一次结构化复核，任何失败都回落人工。
 - **诊断** —— `dev_policy_status`、`dev_policy_explain`、`dev_policy_validate`（均为只读）。
 - **审计** —— 关联的 JSONL 记录写入 `${DSH_HOME}/dev-policy/audit`，机密信息会被脱敏。
 
@@ -24,7 +24,8 @@
 | Node | `>=24.9.0`（宿主运行时 24.21.0） |
 | 沙箱 | 默认 `workspace-write`，Windows ACL 后端 |
 | shell 执行器 | `@deepseek-ai/dsh-pwsh-sandbox`（受约束的 PowerShell） |
-| 测试 | 196 个用例（8 个文件：单元 + 集成）全部通过；TypeScript 严格模式编译无错 |
+| 测试 | 214 个用例（8 个文件：单元 + 集成）在 Node 24.22.3 全部通过，包含真实 Windows Junction。Host 和 Client 严格模式构建通过 |
+| Desktop 实机 | 三个审批按钮、两个设置入口、DeepSeek V4.1 Flash 的批准与拒绝、Provider 故障回落均已验证。见[实机记录](docs/auto-approval-design.md#第四阶段实机验收记录) |
 
 本插件依据的宿主契约记录在 [`docs/research/`](docs/research)：工具链路、shell 执行与沙箱、系统
 提示与文件系统意图、Bundle 安装。源码里的宿主接口字段来自这些已核对的契约，而不是凭记忆编写。
@@ -61,8 +62,8 @@ workspace:
     - 'E:/Tools/dsh-dev-policy'
 ```
 
-没有受信任根时，读取与普通编辑仍然自动放行，但每次构建与测试都会询问——这是安全默认值，
-不是故障。
+没有受信任根时，读取与普通编辑仍然自动放行，但每次构建与测试都会询问。构建免确认还要求
+程序身份可信：安装在用户目录的原生工具可通过 `tools.trustedRoots` 配置信任；脚本入口仍需人工确认。
 
 ### 启用审查：输入框下方的权限菜单
 
@@ -119,8 +120,7 @@ Host 侧的 HTTP 接口注册结果可以在 `dev_policy_status` 里查看：「
   请求撤销后立即禁用全部动作、每个待答请求用各自的 `PendingApproval.key` 复位状态。
 - **AI 复核状态**：发生复核时，摘要里用一行说明「为什么由人接手」（例如
   「AI 复核：转人工（复核超时）（复核推理超时）」），并多出一个可展开的「AI 复核」分区，
-  展示状态、模型决定、原因码、理由、模型、提示词版本与耗时；没有复核结论时仍如实写
-  「未启用 AI 复核」。
+  展示状态、模型决定、原因码、理由、模型、提示词版本与耗时。没有结论时显示「暂无 AI 复核结论」。
 - **降级**：卡片自带错误边界，渲染失败时退化为一个只含「取消当前回合 / 拒绝 / 允许一次」的
   朴素卡片，并与常规卡片共用同一把闸门；`select` 在任何一步读不到会话或权限选择时返回 `null`，
   由原生 UI 接管。
@@ -132,10 +132,6 @@ Host 侧的 HTTP 接口注册结果可以在 `dev_policy_status` 里查看：「
 - **取消是会话级动作。** 按钮只调用宿主原生 `SessionFace.cancel()`，停止的是当前会话的回合；
   插件不自行构造停止流程，也不额外鉴权，宿主负责记录审批结论与工具结果。
 - **不展示环境变量取值。** 只给「会/不会修改环境变量」的布尔标记；凭据与命令原文不进 Host 侧缓存。
-- **渲染未在浏览器验证。** 当前会话没有页面控制能力，验证到的是：产物形态（classic script）、
-  chain 注册与 `priority`、`select` 的全部放行/放弃路径（含生产环境用的 `sessions` 服务解析）、
-  三个动作的提交互斥与降级路径，以及 AI 复核与「未启用」两种显示分支；卡片的实际观感需要你
-  重启后在真实审批里确认。
 
 ## AI 复核（可选，默认关闭）
 
@@ -151,8 +147,8 @@ Host 侧的 HTTP 接口注册结果可以在 `dev_policy_status` 里查看：「
 3. `review.operations` 非空（目前只能写 `git-write`）；
 4. 会话在权限菜单里选中「开发策略审查」。
 
-**首批可复核动作只有 `git commit`。** 这是代码里固定的白名单（程序 `git`、子命令
-`commit`、操作 `git-write`）：目标可判定、不联网、不改写历史。分类器把 `rebase`、
+**首批可复核动作只有 `git commit -m <非空消息>`。** 省略提交信息、`--dry-run`、`--amend`、
+追加路径或选项都回落人工。分类器把 `rebase`、
 `filter-branch`、`reset`、`clean` 等也归入 `git-write`，但它们不在白名单里，仍然需要
 人工确认。配置只能从这份白名单里移除操作，不能新增；项目层的同类改动会被判为违规。
 
@@ -235,7 +231,7 @@ review:
   provider: ''                  # 例如 deepseek
   model: ''                     # 例如 deepseek-chat
   timeoutMs: 15000
-  operations: []                # 目前只能写 git-write（即 git commit）
+  operations: []                # 目前只能写 git-write（普通 git commit -m）
 
 rules:
   - id: local-cargo-build
@@ -257,6 +253,29 @@ rules:
 变成 `allow`。对 AI 复核它同样只能收紧：可以关闭复核、把 `approve-for-me` 改回 `ask-user`、
 缩短 `review.timeoutMs`、从 `review.operations` 移除条目，但不能启用复核、不能新增可复核操作，
 也不能更换负责复核的 Provider 或模型。任何越界尝试都会作为配置错误上报，受影响的能力被禁用。
+
+项目层最终决策还会与加载项目文件前的完整可信策略取更严格结果。因此，项目新增 `ask` 规则
+也不能把预设或部署规则的 `deny` 降级成确认。严格预设的联网限制同样适用于显式 `ask` 规则。
+
+### 程序身份
+
+自动放行前会检查真实程序文件：原生 `.exe` / `.com` 必须位于可信安装目录，默认包括
+`Program Files`、`Program Files (x86)`、Windows 的 `System32` / `SysWOW64`，可在可信配置里追加：
+
+```yaml
+tools:
+  trustedRoots:
+    - 'C:/Toolchains/bin'
+```
+
+工作区信任与程序安装目录信任分别配置。相对程序路径、缺失的程序、不可信 PATH 遮蔽、
+`.ps1` / `.cmd` / `.bat` 脚本入口，以及无法确认的程序身份都需要人工确认，AI 复核也不能代批。
+链接后的真实路径必须仍在可信目录内。`--version` / `--help` 不豁免身份校验。
+
+`dev_exec` 的可信单命令执行时会绑定真实程序的绝对路径；包括原始 shell 和持久终端在内的
+受管执行入口会记录程序真实路径和文件元数据，执行前重新校验。相对路径即使省略扩展名也会
+记录身份，但仍需人工确认。程序文件或 PATH 解析发生变化则中止调用。复合、动态或解析不完整的输入
+即使命中显式允许规则，也不能自动放行。持久终端与普通原始 shell 一样纳入审批。
 
 ### 三个预设
 
@@ -401,9 +420,8 @@ ID、原因码与所依据的事实——但不会运行任何东西。`validate
   目录；插件会拒绝这类配置。
 - **联网意图只做分类。** `requiresNetwork` 决定哪些操作需要确认，真正的网络隔离必须由宿主的
   防火墙或代理策略提供。
-- **AI 复核默认关闭，且只覆盖 `git commit`。** 它需要部署显式配置 Provider、模型与可复核操作；
-  任何不满足条件、超时、出错或输出不合规的请求都回到人工。真实模型输出、人工应答顺序、回合
-  取消与热重载仍需在 Desktop 里验收；一次性覆盖尚未实现。
+- **AI 复核默认关闭，且仅覆盖普通 `git commit -m`。** Desktop 已验证真实模型的批准和拒绝，
+  以及 Provider 出错时人工接手。推理中的取消、插件热重载和其它模型仍需实机验证。一次性覆盖尚未实现。
 - **运行中的回合不会热加载配置。** 配置每次调用都会按 mtime 检查并重新读取，决策快照与配置
   修订号绑定，因此审批与执行之间的改动会中止调用，而不是沿用过期事实。
 - **不选中就不接管。** 插件安装后默认完全放行；只有在输入框下方的权限菜单里选中「开发策略审查」
@@ -414,10 +432,8 @@ ID、原因码与所依据的事实——但不会运行任何东西。`validate
 - **设置页面写的是部署补丁层。** 保存经宿主的 `configEditor` 写入本插件行的 `config`，并会让宿主
   重新挂载本插件；手写的 `${DSH_HOME}/dev-policy/config.yaml` 优先级更高，页面会把被覆盖的字段标出来。
   没有组合 `configEditor` 的部署里，设置页面是只读的。
-- **设置页面尚未在浏览器里实际渲染验证。** 浏览器半侧已按 `dsh.client` + `window.__ModuleLoader__`
-  契约编译为 classic script，并在单元测试与类型层面验证；但当前会话没有页面控制能力，两个设置座位
-  （`settings.section` / `settings.plugins.tab`）的实际渲染、导航排序与主题观感仍需在页面里确认。
-  两个座位都不存在时，设置入口不出现，插件其余能力不受影响。
+- **设置入口取决于宿主页面。** Desktop 的两个设置入口均已实机验证加载。部署若未提供两个设置座位，
+  插件其余能力继续可用。
 - **权限菜单里本插件那一项没有图标。** DSH 客户端把权限选项的图标写死在
   `dsh-client-ui-permission-presets/src/client/PermissionSelect.tsx` 的一张映射表里（只认
   `read-only`、`workspace-write`、`danger-full-access`、`auto` 四个值），没有给第三方预设留扩展点，
@@ -448,11 +464,14 @@ node node_modules/typescript/bin/tsc -p tsconfig.json
 node --experimental-test-isolation=none --test dist/tests/unit/config.test.js dist/tests/unit/paths.test.js dist/tests/unit/powershell.test.js dist/tests/unit/settings-api.test.js dist/tests/unit/client-approval.test.js dist/tests/unit/review.test.js dist/tests/integration/plugin.test.js dist/tests/integration/review.test.js
 ```
 
-第一条命令把 `src/**/*.ts` 与 `tests/**/*.ts` 编译到 `dist/`（入口是 `dist/src/index.js`，
+第一条命令把 Host 的 `src/**/*.ts` 与 `tests/**/*.ts` 编译到 `dist/`（入口是 `dist/src/index.js`，
 编译后的测试在 `dist/tests/`）；第二条命令在编译产物上运行 8 个测试文件。Windows 沙箱会阻止测试
 运行器为每个文件启动子进程（管道 stdio 上是 `spawn EPERM`），所以 `--experimental-test-isolation=none`
 让运行器在同一个进程内跑完全部文件。直接 `node dist/tests/unit/config.test.js` 运行单个文件同样
-可行。`npm run build` / `npm test` 等价于上述两条命令（`pretest` 也会先编译）。
+可行。`npm run build` 编译 Host 与 Client；`npm test` 先编译两者，再运行全部测试。
+
+`npm test` 还会通过 `tsconfig.client.json` 编译浏览器半侧；单独执行上面的 Host 编译命令不含该步骤。
+完整文件系统回归需要运行环境允许创建临时 Windows Junction，受限沙箱若报 `EPERM`，需在有权限的本机环境运行。
 
 ### 审批卡片实机验收（可选）
 

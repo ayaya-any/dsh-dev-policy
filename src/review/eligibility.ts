@@ -12,6 +12,7 @@
  */
 
 import { isWithin } from '../security/paths.js'
+import { analyseShellCommand } from '../parser/powershell.js'
 import {
   REVIEWABLE_ACTIONS,
   REVIEW_MAX_TARGETS,
@@ -25,6 +26,7 @@ import {
 
 /** 判定所需的分析事实子集；与 `core/contracts.ts` 的 `Analysis` 兼容。 */
 export interface ReviewAnalysisFacts {
+  executables?: readonly { trusted: boolean }[]
   /** 归一化程序名。 */
   executable: string | null
   /** 子命令。 */
@@ -51,6 +53,8 @@ export interface ReviewAnalysisFacts {
 
 /** `evaluateReviewEligibility` 的输入。 */
 export interface EligibilityInput {
+  /** 原始命令，仅用于确认属于受支持的固定参数形态。 */
+  command: string
   /** 宿主工具名。 */
   tool: string
   /** 策略结论。 */
@@ -170,6 +174,7 @@ export function evaluateReviewEligibility(input: EligibilityInput): EligibilityV
 
   const analysis = input.analysis
   if (analysis.parseOk !== true) return verdict(false, 'review-parse-incomplete', enabled)
+  if (analysis.executables?.some((identity) => !identity.trusted)) return verdict(false, 'review-untrusted-executable', enabled)
   if (analysis.compound === true) return verdict(false, 'review-compound-command', enabled)
   if (analysis.dynamic === true) return verdict(false, 'review-dynamic-command', enabled)
   if (analysis.invokesShell === true) return verdict(false, 'review-compound-command', enabled)
@@ -183,6 +188,12 @@ export function evaluateReviewEligibility(input: EligibilityInput): EligibilityV
     && entry.subcommands.includes((analysis.subcommand ?? '').toLowerCase())
     && operations.includes(entry.operation))
   if (!action) return verdict(false, 'review-action-not-reviewable', enabled)
+  const parsed = analyseShellCommand(input.command)
+  const args = parsed.statements[0]?.args
+  if (!parsed.parseOk || parsed.statements.length !== 1 || args?.length !== 3
+      || args[0] !== 'commit' || args[1] !== '-m' || args[2].trim() === '') {
+    return verdict(false, 'review-unsupported-commit-form', enabled)
+  }
   for (const operation of operations) {
     if (!view.operations.includes(operation)) return verdict(false, 'review-operation-not-allowed', enabled)
   }

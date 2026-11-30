@@ -289,10 +289,14 @@ async function pickTarget(endpoint, targetHint) {
 function redactUrl(url) {
   try {
     const parsed = new URL(url)
-    return `${parsed.origin}${parsed.pathname}`
+    return `${parsed.origin === 'null' ? `${parsed.protocol}//${parsed.host}` : parsed.origin}${parsed.pathname}`
   } catch {
     return String(url)
   }
+}
+
+function isAuthenticationRequired(bodyText) {
+  return /^(?:401\s+)?authentication required[.!]?$/i.test(bodyText.trim())
 }
 
 class Page {
@@ -381,7 +385,7 @@ class Page {
 
   /** 在 composer 里输入文本并回车。 */
   async sendMessage(selectors, text) {
-    const focused = await this.focusComposer(selectors)
+    const focused = await this.focusComposer(selectors.composer)
     if (focused !== true) throw new Error('找不到可聚焦的 composer（可用 --selectors 覆盖选择器）')
     await this.insertText(text)
     await sleep(300)
@@ -773,7 +777,7 @@ async function main() {
     await cdp.send('Runtime.enable')
     await page.waitFor('document.readyState === "complete"', '页面加载完成', 60_000)
     await page.waitFor('document.body !== null && (document.body.innerText || "").length > 10', '应用渲染', 60_000)
-    if (/authentication required/i.test(await page.evaluate('document.body.innerText || ""'))) {
+    if (isAuthenticationRequired(await page.evaluate('document.body.innerText || ""'))) {
       throw new Error('页面要求认证：请用 Desktop 自身的渲染进程（--cdp），或传入 dsh web 打印的带 token URL')
     }
 
@@ -979,7 +983,7 @@ async function waitForEndpoint(endpoint, timeoutMs, lastErrorOf = () => '') {
 /* ------------------------------------------------------------------ */
 
 /** 构造一段多帧日志，并断言切分/解压/证据抽取全部正确。 */
-export function selfTest() {
+export async function selfTest() {
   const failures = []
   const check = (name, ok, detail = '') => {
     if (ok !== true) failures.push(`${name}${detail === '' ? '' : `：${detail}`}`)
@@ -1031,13 +1035,30 @@ export function selfTest() {
 
   // 4) URL 与会话 id。
   check('URL 脱敏', redactUrl('http://127.0.0.1:5000/x?token=secret') === 'http://127.0.0.1:5000/x')
+  check('Desktop URL 脱敏', redactUrl('dsh-app://app/?token=secret') === 'dsh-app://app/')
+  check('真实认证错误', isAuthenticationRequired('401 Authentication Required'))
+  check('聊天正文提到认证不应中止验收', !isAuthenticationRequired('历史对话讨论 authentication required\n发送消息'))
   check('会话 id 提取', extractSessionId('http://127.0.0.1/#/session/123e4567-e89b-12d3-a456-426614174000') === '123e4567-e89b-12d3-a456-426614174000')
+
+  // 只替换 CDP 接缝，验证提交时使用 composer 选择器而非整份配置。
+  const calls = []
+  const page = new Page({ send: async (method, params) => {
+    calls.push({ method, params })
+    return method === 'Runtime.evaluate' ? { result: { value: true } } : {}
+  } })
+  try {
+    await page.sendMessage({ composer: ['[role="textbox"]'] }, 'synthetic fixture')
+    check('提交使用 composer 选择器', calls[0]?.params?.expression.includes('[role='))
+    check('提交合成文本', calls.some(({ method, params }) => method === 'Input.insertText' && params.text === 'synthetic fixture'))
+  } catch (error) {
+    check('提交使用 composer 选择器', false, error.message)
+  }
 
   if (failures.length > 0) {
     process.stderr.write(`自检失败：\n  - ${failures.join('\n  - ')}\n`)
     return 1
   }
-  process.stdout.write('自检通过：多帧 zstd、证据抽取、断言生成与会话 id 提取。\n')
+  process.stdout.write('自检通过：多帧 zstd、证据抽取、断言、会话 id、认证检测与 composer 提交。\n')
   return 0
 }
 
@@ -1051,7 +1072,7 @@ const invokedDirectly = process.argv[1] !== undefined
 if (invokedDirectly) {
   const wantsSelfTest = process.argv.includes('--self-test')
   if (wantsSelfTest) {
-    process.exitCode = selfTest()
+    process.exitCode = await selfTest()
   } else {
     try {
       process.exitCode = await main()

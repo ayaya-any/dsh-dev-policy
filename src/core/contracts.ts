@@ -81,6 +81,8 @@ export interface CallContext {
  * 命令/路径分析器的输出。只有事实，没有决策。
  */
 export interface Analysis {
+  /** shell 输入里每个程序的真实路径、信任状态与文件身份；文件工具不含此字段。 */
+  executables?: import('../security/executables.js').ExecutableIdentity[]
   /** 工具粗分类。 */
   toolKind: ToolKind
   /** 归一化后的程序名：小写、无扩展名。 */

@@ -14,6 +14,7 @@ import { mkdir } from 'node:fs/promises'
 
 import { type WorkspaceDirs, resolveWorkspaceDirs, toolEnvironment } from '../environment/dirs.js'
 import { analyseExecCommand } from '../policy/classify.js'
+import { analyseShellCommand } from '../parser/powershell.js'
 import {
   DECISION,
   SANDBOX_MODE,
@@ -127,6 +128,7 @@ interface GuardFailure {
 
 /** `tools/pre-execute` 阶段写入的决策快照。 */
 interface DecisionSnapshot {
+  analysis?: { executables?: Analysis['executables'] }
   command?: string
   configRevision?: string
   workspaceRoot?: string
@@ -274,7 +276,8 @@ async function runDevExec(runtime: DevExecRuntime, args: DevExecArgs, exec: any)
   const timeoutMs = clampTimeout(args.timeoutMs, profileConfig, timeoutLimit)
 
   // 重新分析真正将要运行的参数。
-  const analysis: Analysis = analyseExecCommand(args.command, { workspaceRoot: identity.workspaceRoot })
+  const analysisOptions = { workspaceRoot: identity.workspaceRoot, trustedToolRoots: config?.tools?.trustedRoots }
+  const analysis: Analysis = analyseExecCommand(args.command, analysisOptions)
 
   // 只有会话选中了本插件的权限选项时才做策略校验；未选中时 dev_exec 退化为一个
   // 带工作区目录与沙箱约束的普通执行入口，行为与宿主自带工具一致。
@@ -291,6 +294,9 @@ async function runDevExec(runtime: DevExecRuntime, args: DevExecArgs, exec: any)
     }
     if (snapshot.workspaceRoot !== identity.workspaceRoot) {
       throw fail('dev_exec 已拒绝：批准之后会话工作区发生了变化。', 'DEV_EXEC_STALE_SNAPSHOT')
+    }
+    if (JSON.stringify(snapshot.analysis?.executables ?? []) !== JSON.stringify(analysis.executables ?? [])) {
+      throw fail('dev_exec 已拒绝：审批之后程序身份发生了变化。', 'DEV_EXEC_STALE_EXECUTABLE')
     }
 
     decision = runtime.decide(exec, analysis)
@@ -348,7 +354,7 @@ async function runDevExec(runtime: DevExecRuntime, args: DevExecArgs, exec: any)
   env.DSH_DEV_POLICY_CACHE_DIR = dirs.cache
 
   const request: ExecutionRequest = {
-    command: args.command,
+    command: policyActive ? bindExecutable(args.command, analysis) : args.command,
     workdir: identity.workspaceRoot,
     timeoutMs,
     env,
@@ -367,11 +373,19 @@ async function runDevExec(runtime: DevExecRuntime, args: DevExecArgs, exec: any)
     throw fail(`dev_exec 无法解析执行请求：${messageOf(error)}`, 'DEV_EXEC_RESOLVE_FAILED')
   }
   verifySpec(spec, identity, timeoutLimit, fail)
+  if (spec.command !== request.command) {
+    throw fail('dev_exec 已拒绝：执行规格改变了已校验的命令。', 'DEV_EXEC_STALE_EXECUTABLE')
+  }
   if (spec.sandboxPolicy?.mode !== sandboxPolicy.mode) {
     throw fail('dev_exec 已拒绝：解析出的沙箱模式与已校验的策略不一致。', 'DEV_EXEC_BAD_MODE')
   }
 
   let result: any
+  // 准备目录/执行规格可能等待异步 IO，启动前最后核对一次程序身份。
+  if (policyActive && JSON.stringify(analyseExecCommand(args.command, analysisOptions).executables ?? [])
+      !== JSON.stringify(analysis.executables ?? [])) {
+    throw fail('dev_exec 已拒绝：启动前程序身份发生了变化。', 'DEV_EXEC_STALE_EXECUTABLE')
+  }
   try {
     const handle = await shell.execute(spec)
     result = await handle.result()
@@ -514,6 +528,16 @@ function clampTimeout(requested: unknown, profileConfig: ProfileConfig, limit: n
     : FALLBACK_MAX_TIMEOUT_MS
   const wanted = typeof requested === 'number' && Number.isFinite(requested) && requested > 0 ? requested : presetDefault
   return Math.max(1, Math.min(wanted, presetMax, limit))
+}
+
+/** 可信单命令绑定真实绝对路径，避免执行时再次按 PATH、别名或函数查找程序。 */
+function bindExecutable(command: string, analysis: Analysis): string {
+  const executable = analysis.executables?.[0]
+  if (!analysis.parseOk || analysis.compound || analysis.dynamic || !executable?.trusted || !executable.path) return command
+  const parsed = analyseShellCommand(command)
+  if (parsed.statements.length !== 1) return command
+  const quote = (value: string): string => `'${value.replace(/'/g, "''")}'`
+  return `& ${[executable.path, ...parsed.statements[0].args].map(quote).join(' ')}`
 }
 
 function verifySpec(

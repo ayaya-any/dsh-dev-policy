@@ -32,6 +32,9 @@ export const MANAGED_TOOLS: Readonly<Record<string, ToolKind>> = Object.freeze({
   bash: TOOL_KIND.EXEC,
   shell: TOOL_KIND.EXEC,
   run_code: TOOL_KIND.EXEC,
+  pwsh_persistent: TOOL_KIND.EXEC,
+  bash_persistent: TOOL_KIND.EXEC,
+  terminal: TOOL_KIND.EXEC,
 })
 
 /**
