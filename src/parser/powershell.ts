@@ -1101,6 +1101,10 @@ export function analyseShellCommand(command: unknown, options: object = {}): She
 
     if (first === '&' || first === '.') {
       addCode(codes, first === '&' ? PARSE_ERROR.CALL_OPERATOR : PARSE_ERROR.DOT_SOURCE)
+      // 调用运算符/点源的目标如果是 shell 或 `.ps1` 脚本，就与直接执行
+      // `cmd /c ...` / `.\build.ps1` 等价，必须同样进入 shell 再入硬边界。
+      const target = values[1]
+      if (typeof target === 'string' && classifyShellProgram(target)) invokesShell = true
     } else if (program === null) {
       addCode(codes, PARSE_ERROR.INVALID_PROGRAM)
     } else if (

@@ -457,6 +457,94 @@ test('注册表：批准会重置连续拒绝；窗口累计拒绝也会耗尽�
   assert.equal(registry.budgetExhausted('s', 1), true)
 })
 
+test('注册表：人工覆盖的拒绝不计入预算和复用集合', () => {
+  const registry = createReviewRegistry()
+  for (let index = 1; index <= 3; index += 1) {
+    const entry = record({
+      key: reviewKeyOf('s', `c${index}`),
+      sessionId: 's',
+      callId: `c${index}`,
+      fingerprint: 'same-op',
+    })
+    registry.record(entry)
+    registry.settle(entry, {
+      outcome: 'denied',
+      decision: 'deny',
+      reasonCode: 'no-authorization',
+      reason: '覆盖',
+      model: null,
+      promptVersion: REVIEW_PROMPT_VERSION,
+      durationMs: 1,
+      recordDenial: false,
+      countAsDenial: false,
+    })
+  }
+  assert.equal(registry.budgetExhausted('s', 1), false)
+  assert.equal(registry.hasDuplicateDenial('s', 1, 'same-op'), false)
+  assert.equal(registry.stats().denied, 3)
+})
+
+test('注册表：迟到的旧回合结算不会重置当前回合预算', () => {
+  const registry = createReviewRegistry()
+  for (let index = 1; index <= 3; index += 1) {
+    const entry = record({
+      key: reviewKeyOf('s', `new-${index}`),
+      sessionId: 's',
+      callId: `new-${index}`,
+      fingerprint: `fp-${index}`,
+      turn: 2,
+    })
+    registry.record(entry)
+    registry.settle(entry, {
+      outcome: 'denied',
+      decision: 'deny',
+      reasonCode: 'no-authorization',
+      reason: 'x',
+      model: null,
+      promptVersion: REVIEW_PROMPT_VERSION,
+      durationMs: 1,
+    })
+  }
+  assert.equal(registry.budgetExhausted('s', 2), true)
+
+  const late = record({
+    key: reviewKeyOf('s', 'old-1'),
+    sessionId: 's',
+    callId: 'old-1',
+    fingerprint: 'old',
+    turn: 1,
+  })
+  registry.record(late)
+  registry.settle(late, {
+    outcome: 'approved',
+    decision: 'approve',
+    reasonCode: 'authorized-in-scope',
+    reason: 'x',
+    model: null,
+    promptVersion: REVIEW_PROMPT_VERSION,
+    durationMs: 1,
+  })
+  assert.equal(registry.budgetExhausted('s', 2), true, '旧回合结算不得覆盖 turn-2 预算')
+})
+
+test('注册表：preview 只投影结论，不写统计或预算', () => {
+  const registry = createReviewRegistry()
+  const entry = record()
+  registry.record(entry)
+  registry.preview(entry, {
+    outcome: 'denied',
+    decision: 'deny',
+    reasonCode: 'no-authorization',
+    reason: 'preview',
+    model: null,
+    promptVersion: REVIEW_PROMPT_VERSION,
+    durationMs: 1,
+  })
+  assert.equal(registry.settlementFor(entry.key)?.outcome, 'denied')
+  assert.equal(registry.stats().denied, 0)
+  assert.equal(registry.pendingCount(), 1, 'preview 不消费待审记录')
+})
+
 test('注册表：同一回合内等价操作复用拒绝结论', () => {
   const registry = createReviewRegistry()
   const entry = record({ sessionId: 's', fingerprint: 'same-op' })

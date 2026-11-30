@@ -156,6 +156,8 @@ interface SettingsReviewState {
   timeoutMs: number
   /** 允许委托复核的操作。 */
   operations: string[]
+  /** 模型拒绝后的处置。 */
+  onDeny: string
   /** 首批可复核动作的展示名。 */
   reviewableActions: string[]
   /** 固定提示词版本。 */
@@ -229,6 +231,7 @@ const OVERRIDE_PROBES: readonly OverrideProbe[] = [
   { field: 'reviewModel', path: ['review', 'model'] },
   { field: 'reviewTimeoutMs', path: ['review', 'timeoutMs'] },
   { field: 'reviewOperations', path: ['review', 'operations'] },
+  { field: 'reviewOnDeny', path: ['review', 'onDeny'] },
 ]
 
 /** 设置页数值字段的边界；与 config/default.yaml 的默认值保持一致。 */
@@ -530,6 +533,12 @@ export function validateSettingsPatch(
     if (!operations.ok) return { ok: false, error: operations.error }
     patch.reviewOperations = operations.values
   }
+  if (body.reviewOnDeny !== undefined) {
+    if (body.reviewOnDeny !== 'reject' && body.reviewOnDeny !== 'ask-user') {
+      return { ok: false, error: 'AI 拒绝处置必须是 reject 或 ask-user' }
+    }
+    patch.reviewOnDeny = body.reviewOnDeny
+  }
 
   // 跨字段：启用自动复核必须有 Provider、模型和至少一个可复核操作。
   const effective = effectiveReview(body, options)
@@ -570,7 +579,7 @@ function validatePathTemplates(
         },
       })
       if (dirs.outsideWorkspace.length > 0) {
-        return { ok: false, error: '工作区目录必须位于会话工作区之内：' + dirs.outsideWorkspace.join(', ') }
+        return { ok: false, error: `工作区目录必须位于会话工作区之内（${context.workspaceRoot}）：` + dirs.outsideWorkspace.join(', ') }
       }
     } catch (error) {
       return { ok: false, error: '工作区目录无法解析：' + messageOf(error) }
@@ -740,6 +749,9 @@ export function applySettingsPatch(
   if (patch.reviewOperations !== undefined) {
     const operations = Array.isArray(patch.reviewOperations) ? [...patch.reviewOperations] : []
     next = withNestedValue(next, ['review', 'operations'], operations)
+  }
+  if (patch.reviewOnDeny !== undefined) {
+    next = withNestedValue(next, ['review', 'onDeny'], patch.reviewOnDeny)
   }
   return next
 }
@@ -1009,6 +1021,7 @@ function emptyReviewState(): SettingsReviewState {
     model: '',
     timeoutMs: 0,
     operations: [],
+    onDeny: 'reject',
     reviewableActions: [],
     promptVersion: '',
     pending: 0,
@@ -1054,6 +1067,7 @@ function readReviewState(
     model: view.model,
     timeoutMs: view.timeoutMs,
     operations: [...view.operations],
+    onDeny: view.onDeny,
   }
 }
 
@@ -1083,6 +1097,7 @@ function readReviewStatus(runtime: any, workspaceRoot: string): SettingsReviewSt
     operations: Array.isArray(status.operations)
       ? status.operations.filter((entry: unknown): entry is string => typeof entry === 'string').slice(0, 16)
       : [],
+    onDeny: status.onDeny === 'ask-user' ? 'ask-user' : 'reject',
     reviewableActions: Array.isArray(status.reviewableActions)
       ? status.reviewableActions.filter((entry: unknown): entry is string => typeof entry === 'string').slice(0, 16)
       : [],

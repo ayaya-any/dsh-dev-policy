@@ -820,6 +820,7 @@ test('复核校验：模式、超时、操作与启用前置条件', () => {
     reviewModel: 'deepseek-chat',
     reviewTimeoutMs: 15000,
     reviewOperations: ['git-write'],
+    reviewOnDeny: 'ask-user',
   }
   assert.equal(validateSettingsPatch(valid).ok, true)
 
@@ -828,6 +829,7 @@ test('复核校验：模式、超时、操作与启用前置条件', () => {
     [{ reviewMode: 'auto' }, /模式/],
     [{ reviewTimeoutMs: 500 }, /超时/],
     [{ reviewOperations: ['git-write', 'unknown'] }, /可复核操作/],
+    [{ reviewOnDeny: 'auto' }, /拒绝处置/],
     [{ reviewEnabled: true, reviewMode: 'approve-for-me', reviewOperations: ['git-write'] }, /Provider/],
     [{ reviewEnabled: true, reviewMode: 'approve-for-me', reviewProvider: 'p', reviewModel: 'm', reviewOperations: [] }, /复核操作/],
   ] as Array<[any, RegExp]>) {
@@ -861,6 +863,7 @@ test('配置合并：目录与复核字段写入正确路径', () => {
     reviewModel: 'deepseek-chat',
     reviewTimeoutMs: 15000,
     reviewOperations: ['git-write'],
+    reviewOnDeny: 'ask-user',
   }, 'windows-dev')
 
   assert.deepEqual(merged.profiles['windows-dev'].paths, {
@@ -874,6 +877,7 @@ test('配置合并：目录与复核字段写入正确路径', () => {
     model: 'deepseek-chat',
     timeoutMs: 15000,
     operations: ['git-write'],
+    onDeny: 'ask-user',
   })
 })
 

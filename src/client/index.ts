@@ -71,6 +71,7 @@ interface DevPolicyDraft {
   reviewModel: string
   reviewTimeoutMs: string
   reviewGitCommit: boolean
+  reviewOnDeny: boolean
 }
 
 /** 语言包字典。 */
@@ -329,6 +330,7 @@ window.__ModuleLoader__.load({
         pathsTitle: '工作区目录',
         helpPaths: '构建、缓存、临时、工具配置与虚拟环境目录；必须位于当前工作区之内，可用 ${WORKSPACE}。',
         pathsHint: '目录必须位于当前工作区之内；支持 ${WORKSPACE} 变量。',
+        workspaceRootLabel: '目录校验使用的工作区',
         pathsRequired: '五个工作区目录都必须填写。',
         helpPathBuild: '构建产物目录（编译输出、target、out 等）。',
         helpPathCache: '工具缓存目录（Cargo、npm、pip、ccache 等）。',
@@ -347,6 +349,9 @@ window.__ModuleLoader__.load({
         helpReviewTimeout: '单次推理超时（1–120 秒）；超时后转人工。',
         helpReviewOperations: '目前只能复核 git commit（git-write）；其它动作保留人工审批。',
         reviewGitCommit: '复核 git commit',
+        reviewOnDeny: '模型拒绝后交回人工审批（允许一次覆盖）',
+        reviewOnDenyHint: '开启后模型拒绝会转回原生审批，用户可以“允许一次”覆盖；默认关闭，模型拒绝直接结束。',
+        protectedPathsLimit: '受保护路径最多 200 项。',
         reviewOperationsHint: '允许 AI 复核 `git commit`（操作 git-write）',
         reviewNeedsRoute: '启用自动复核前必须填写 Provider 与模型。',
         reviewNeedsOperation: '启用自动复核前必须至少选择一个可复核操作。',
@@ -509,6 +514,7 @@ window.__ModuleLoader__.load({
         pathsTitle: 'Workspace directories',
         helpPaths: 'Build, cache, temp, tool-config and virtualenv directories; they must stay inside the workspace. ${WORKSPACE} is supported.',
         pathsHint: 'Directories must stay inside the current workspace; ${WORKSPACE} is supported.',
+        workspaceRootLabel: 'Workspace used for directory validation',
         pathsRequired: 'All five workspace directories are required.',
         helpPathBuild: 'Build output directory (target, out, compiled artifacts).',
         helpPathCache: 'Tool cache directory (Cargo, npm, pip, ccache, ...).',
@@ -527,6 +533,9 @@ window.__ModuleLoader__.load({
         helpReviewTimeout: 'Per-review timeout (1–120 s); on timeout the request goes to a human.',
         helpReviewOperations: 'Only git commit (git-write) can be reviewed for now; other actions keep human approval.',
         reviewGitCommit: 'Review git commit',
+        reviewOnDeny: 'Hand model denials back to human approval (allow once to override)',
+        reviewOnDenyHint: 'When enabled, a model denial returns to native approval and the user can allow once; defaults to off.',
+        protectedPathsLimit: 'At most 200 protected paths.',
         reviewOperationsHint: 'Let AI review `git commit` (operation git-write)',
         reviewNeedsRoute: 'A provider and model are required before enabling automatic review.',
         reviewNeedsOperation: 'At least one reviewable operation is required before enabling automatic review.',
@@ -791,6 +800,7 @@ window.__ModuleLoader__.load({
         reviewModel: typeof review.model === 'string' ? review.model : '',
         reviewTimeoutMs: numberText(review.timeoutMs),
         reviewGitCommit: operations.includes('git-write'),
+        reviewOnDeny: review.onDeny === 'ask-user',
       }
     }
 
@@ -1665,6 +1675,10 @@ window.__ModuleLoader__.load({
         updateDraft({ reviewGitCommit: draft.reviewGitCommit !== true })
       }
 
+      const toggleReviewOnDeny = function (): void {
+        updateDraft({ reviewOnDeny: draft.reviewOnDeny !== true })
+      }
+
       /** 保存：先做与 Host 相同的边界校验，再提交契约里的全部键。 */
       const submit = function (): void {
         if (saving === true) return
@@ -1725,6 +1739,13 @@ window.__ModuleLoader__.load({
           }
         }
 
+        const protectedPaths: string[] = splitRoots(draft.protectedPaths)
+        if (protectedPaths.length > 200) {
+          setSaved(false)
+          setSaveError(tr('protectedPathsLimit'))
+          return
+        }
+
         setSaving(true)
         setSaved(false)
         setSaveError(null)
@@ -1732,7 +1753,7 @@ window.__ModuleLoader__.load({
           profile: draft.profile,
           shellTools: draft.shellTools,
           trustedRoots: splitRoots(draft.trustedRoots),
-          protectedPaths: splitRoots(draft.protectedPaths),
+          protectedPaths,
           auditEnabled: draft.auditEnabled === true,
           auditRetentionDays: retention,
           auditMaxFileBytes: Math.round(maxFileMiB * 1024 * 1024),
@@ -1751,6 +1772,7 @@ window.__ModuleLoader__.load({
           reviewModel: draft.reviewModel.trim(),
           reviewTimeoutMs: reviewTimeout,
           reviewOperations: draft.reviewGitCommit === true ? ['git-write'] : [],
+          reviewOnDeny: draft.reviewOnDeny === true ? 'ask-user' : 'reject',
         }
         fetch(ROUTE + '/settings', {
           method: 'POST',
@@ -1910,6 +1932,9 @@ window.__ModuleLoader__.load({
         h(FieldLabel, { key: 'title', text: tr('pathsTitle'), help: tr('helpPaths') }),
         ...pathFields,
         h('p', { key: 'hint', style: STATUS_NOTE_STYLE }, tr('pathsHint')),
+        typeof view?.workspaceRoot === 'string' && view.workspaceRoot !== ''
+          ? h('p', { key: 'workspace', style: STATUS_NOTE_STYLE }, tr('workspaceRootLabel') + '：' + view.workspaceRoot)
+          : null,
       ]))
 
       // 模型目录：有已注册 Provider 时用下拉，否则退回手填。
@@ -2023,6 +2048,9 @@ window.__ModuleLoader__.load({
         fieldBlock('reviewOperations', tr('reviewGitCommit'),
           switchControl(draft.reviewGitCommit === true, toggleReviewGitCommit, tr('reviewGitCommit'), draftDisabled),
           tr('reviewOperationsHint'), tr('helpReviewOperations')),
+        fieldBlock('reviewOnDeny', tr('reviewOnDeny'),
+          switchControl(draft.reviewOnDeny === true, toggleReviewOnDeny, tr('reviewOnDeny'), draftDisabled),
+          tr('reviewOnDenyHint'), tr('reviewOnDenyHint')),
       ]
       children.push(h('div', { key: 'review', style: FORM_CARD_STYLE }, [
         h(FieldLabel, { key: 'title', text: tr('reviewTitle'), help: tr('helpReview') }),

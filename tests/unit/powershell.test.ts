@@ -263,6 +263,12 @@ test('the call operator and dot-sourcing are dynamic and hide the program', () =
   assert.deepEqual(dotSourced.statements[0].args, ['.\\build.ps1'])
 })
 
+test('call operator and dot-source into a shell or .ps1 script are shell re-entry', () => {
+  assert.equal(analyseShellCommand('& git status').invokesShell, false)
+  assert.equal(analyseShellCommand("& 'C:\\Windows\\System32\\cmd.exe' /c echo hi").invokesShell, true)
+  assert.equal(analyseShellCommand('. .\\build.ps1').invokesShell, true)
+})
+
 test('variables and subexpressions are dynamic', () => {
   const variable = analyseShellCommand('Write-Output $x')
   assert.equal(variable.parseOk, false)

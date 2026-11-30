@@ -369,6 +369,17 @@ test('[regression] literal credential paths in unknown shell commands are denied
   }
 })
 
+test('[regression] call operator and dot-source re-entry stay hard-denied', () => {
+  for (const command of [
+    "& 'C:\\Windows\\System32\\cmd.exe' /c echo hi",
+    '. .\\build.ps1',
+  ]) {
+    const result = decideCommand(command)
+    assert.equal(result.decision, 'deny', command)
+    assert.equal(result.reason, 'deny-policy-bypass-tool', command)
+  }
+})
+
 test('[regression] known git subcommands cannot read arbitrary credential files', () => {
   const credential = join(USER_PROFILE, '.ssh', 'id_rsa')
   for (const command of [
@@ -1155,6 +1166,38 @@ test('dev_exec refuses an argument change between approval and execution', async
   exec.arguments = { description: 'd', command: 'git push --force' }
 
   await assert.rejects(() => tool.execute(exec.arguments, exec), /变化|拒绝/)
+})
+
+test('[regression] dev_exec aborts when re-evaluation turns allow into ask', async () => {
+  const dir = join(WORKSPACE, '.dsh-work', 'tmp', `swap-${Date.now()}`)
+  mkdirSync(dir, { recursive: true })
+  const target = join(dir, 'item.txt')
+  writeFileSync(target, 'x', 'utf8')
+  try {
+    const host = createFakeHost()
+    plugin.apply(host.ctx, {})
+    const gate = host.listeners.get('tools/pre-execute')
+    const tool = host.registered.find((definition) => definition.name === 'dev_exec')
+    assert.ok(gate && tool)
+
+    const exec = {
+      name: 'dev_exec',
+      callId: 'swap-allow-to-ask',
+      arguments: { description: 'd', command: `git add "${target}"` },
+      signal: new AbortController().signal,
+      agent: agentStub(),
+    }
+    // 审批时目标是文件：git add 归为 GIT_ADD → allow。
+    assert.equal((await gate(exec, async () => ({ kind: 'allow' }))).kind, 'allow')
+
+    // 执行前把文件换成目录：重评估会变成 GIT_WRITE → ask，必须中止。
+    rmSync(target, { force: true })
+    mkdirSync(target)
+    await assert.rejects(() => tool.execute(exec.arguments, exec), /不再满足自动允许条件/)
+    assert.equal(host.calls.length, 0, '没有启动任何进程')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test('dev_exec reports missing sandbox facts as a guard failure and then disables itself', async () => {

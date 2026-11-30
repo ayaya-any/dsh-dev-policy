@@ -24,7 +24,7 @@
 | Node | `>=24.9.0`（宿主运行时 24.21.0） |
 | 沙箱 | 默认 `workspace-write`，Windows ACL 后端 |
 | shell 执行器 | `@deepseek-ai/dsh-pwsh-sandbox`（受约束的 PowerShell） |
-| 测试 | 251 个用例（9 个文件：单元 + 集成）在 Node 24.22.3 全部通过，包含真实 Windows Junction。Host 和 Client 严格模式构建通过 |
+| 测试 | 257 个用例（9 个文件：单元 + 集成）在 Node 24.22.3 全部通过，包含真实 Windows Junction。Host 和 Client 严格模式构建通过 |
 | Desktop 实机 | 三个审批按钮、两个设置入口、DeepSeek V4.1 Flash 的批准与拒绝、Provider 故障回落均已验证。见[实机记录](docs/auto-approval-design.md#第四阶段实机验收记录) |
 
 本插件依据的宿主契约记录在 [`docs/research/`](docs/research)：工具链路、shell 执行与沙箱、系统
@@ -93,9 +93,10 @@ workspace:
 - **`dev_exec` 默认超时**：毫秒；不得超过当前生效的硬上限（预设上限与部署上限中较小者，页面只读展示）；
 - **依赖优先离线**：开启后，需要联网的依赖安装会要求确认；
 - **审计**：开关、保留天数（1–3650）与单个文件上限（MiB）；
-- **工作区目录**：可编辑 build / cache / temp / config / venv 五个路径（支持 `${WORKSPACE}`，必须留在工作区内）；
-- **AI 复核**：可编辑启用开关、模式（ask-user / approve-for-me）、Provider、模型、超时与
-  「复核 git commit」；Provider / 模型直接取 DSH 当前配置的模型列表（下拉），目录不可用时退回手填；
+- **工作区目录**：可编辑 build / cache / temp / config / venv 五个路径（支持 `${WORKSPACE}`，必须留在工作区内）；页面同时显示目录校验使用的工作区，越界错误会带上该路径；
+- **AI 复核**：可编辑启用开关、模式（ask-user / approve-for-me）、Provider、模型、超时、
+  「复核 git commit」与模型拒绝后的处置（reject / ask-user，后者允许人工“允许一次”覆盖）；
+  Provider / 模型直接取 DSH 当前配置的模型列表（下拉），目录不可用时退回手填；
   底部显示生效状态、提示词版本、在册请求、最近未通过原因与复核计数；
 - **底部高级设置**：可展开，只显示全局配置文件（`${DSH_HOME}/dev-policy/config.yaml`）的路径；
 - 只读信息：当前是否接管、规则条数、审计目录、配置分层、配置诊断，以及被全局配置文件覆盖的字段。
