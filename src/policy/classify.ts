@@ -439,11 +439,48 @@ function classifyPowerShell({ program, args }: AdapterInput): AdapterOutcome {
   })
 }
 
+/** 分类 `node`：只接受“运行工作区内静态脚本”和 `--test`，不接受 `-e` 等动态求值。 */
+function classifyNode({ args }: AdapterInput): AdapterOutcome {
+  const flags = new Set(args.filter((arg) => isOption(arg)).map((arg) => arg.toLowerCase()))
+  if (flags.has('-e') || flags.has('--eval') || flags.has('-p') || flags.has('--print')) {
+    return result({
+      subcommand: null,
+      operations: [OPERATION.UNKNOWN],
+      warnings: ['`node -e/--eval/--print` 会执行内联代码，不能静态分析。'],
+    })
+  }
+  if (flags.has('--version') || flags.has('-v') || flags.has('--help') || flags.has('-h')) {
+    return result({ subcommand: null, operations: [OPERATION.TOOL_INFO] })
+  }
+  const positionals = args.filter((arg) => !isOption(arg))
+  const script = positionals.find((arg) => /\.(?:c|m)?js$/i.test(arg) || /\.ts$/i.test(arg)) ?? null
+  const testing = flags.has('--test') || positionals.some((arg) => /(^|[\\/])[^\\/]*(?:test|spec|check|lint)[^\\/]*\.(?:c|m)?js$/i.test(arg))
+  if (testing) {
+    return result({
+      subcommand: 'test',
+      operations: [OPERATION.TEST],
+      targets: script === null ? [] : [script],
+      requiresNetwork: flags.has('--inspect') || flags.has('--inspect-brk'),
+    })
+  }
+  if (script !== null && !/[$`]/.test(script)) {
+    return result({
+      subcommand: 'run',
+      operations: [OPERATION.BUILD],
+      targets: [script],
+      requiresNetwork: flags.has('--inspect') || flags.has('--inspect-brk'),
+    })
+  }
+  return result({ subcommand: null, operations: [OPERATION.UNKNOWN] })
+}
+
 /** 适配器表：程序名到适配器的映射，认不出的程序会落到未知操作。 */
 const ADAPTER_TABLE: Record<string, AdapterFn> = {
   git: classifyGit,
   cargo: classifyCargo,
   rustc: classifyRustc,
+  node: classifyNode,
+  nodejs: classifyNode,
   npm: classifyNpm,
   pnpm: classifyNpm,
   yarn: classifyNpm,

@@ -11,51 +11,124 @@ export interface ExecutableIdentity {
   fingerprint: string | null
 }
 
-/** 只自动信任原生程序。脚本、相对路径及无法完整解析的 PATH 一律交人工。 */
+/** 可信安装目录下、同目录带有可信 node.exe 的包管理器启动垫片。 */
+const PACKAGE_MANAGER_SHIMS: ReadonlySet<string> = new Set(['npm', 'pnpm', 'yarn'])
+
+/** 判断路径是否在任一可信根目录内；无法解析的根目录跳过。 */
+function withinRoots(roots: readonly string[], target: string): boolean {
+  for (const root of roots) {
+    if (typeof root !== 'string' || !describePath(root).absolute) continue
+    try {
+      if (isWithin(realpathSync.native(root), target)) return true
+    } catch {
+      // 不可解析的根目录不能授予信任。
+    }
+  }
+  return false
+}
+
+/** 收集一个文件的身份事实。 */
+function fileFacts(target: string): unknown[] | null {
+  try {
+    const stats = statSync(target)
+    if (!stats.isFile()) return null
+    return [target.toLowerCase(), stats.dev, stats.ino, stats.size, stats.mtimeMs, stats.ctimeMs]
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 解析一个包管理器启动垫片。
+ *
+ * Windows 的 npm/pnpm/yarn 通常是 `.ps1`/`.cmd` 垫片，本身不是原生程序；但 Node
+ * 安装器把它们和 `node.exe` 一起放在受信任的安装目录中。只有垫片与同目录的 node.exe
+ * 都位于可信根目录时才把垫片视为可信；任何其它脚本仍然需要人工确认。
+ */
+function packageManagerShim(
+  command: string,
+  candidate: string,
+  physical: string,
+  roots: readonly string[],
+): unknown[] | null {
+  const base = normaliseExecutable(command)
+  if (base === null || !PACKAGE_MANAGER_SHIMS.has(base)) return null
+  if (!/\.(cmd|bat|ps1)$/i.test(candidate) && !/\.(cmd|bat|ps1)$/i.test(physical)) return null
+  if (!withinRoots(roots, physical)) return null
+
+  const nodePath = path.join(path.dirname(physical), 'node.exe')
+  let nodePhysical: string
+  try {
+    nodePhysical = realpathSync.native(nodePath)
+  } catch {
+    return null
+  }
+  if (!withinRoots(roots, nodePhysical)) return null
+  const nodeFacts = fileFacts(nodePhysical)
+  if (nodeFacts === null) return null
+  return nodeFacts
+}
+
+/** 只自动信任原生程序，以及可信安装目录中的包管理器垫片。 */
 export function resolveExecutableIdentity(command: string, trustedRoots: readonly string[] = [], workspaceRoot = ''): ExecutableIdentity {
   const unknown: ExecutableIdentity = { command, path: null, trusted: false, fingerprint: null }
   const shape = describePath(command)
   if (shape.rejected) return unknown
-  let candidate: string | null = null
-  const extensions = path.extname(command) ? [''] : ['', '.ps1', ...(process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';')]
-  const findFile = (base: string): string | null => {
+
+  const pathExtensions: string[] = path.extname(command)
+    ? ['']
+    : ['', '.ps1', ...(process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';')]
+  // 裸程序名走 PATH 时，PowerShell 按 PATHEXT/`.ps1` 解析；不能把无扩展名的
+  // Unix 兼容脚本当成 Windows 上实际执行的程序。
+  const commandExtensions: string[] = path.extname(command)
+    ? ['']
+    : ['.ps1', ...(process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';')]
+  const findFile = (base: string, extensions: readonly string[]): string | null => {
     for (const extension of extensions) {
       const proposed = base + extension
       try { if (statSync(proposed).isFile()) return proposed } catch { /* 缺失的候选继续查找。 */ }
     }
     return null
   }
+
+  let candidate: string | null = null
   const relativePath = !shape.absolute && /[\\/:]/.test(command)
   if (shape.absolute) {
-    candidate = findFile(command)
+    candidate = findFile(command, pathExtensions)
   } else if (relativePath) {
     // 相对入口仍需人工，但也记录真实文件，防止人工批准后替换程序。
     if (!describePath(workspaceRoot).absolute) return unknown
-    candidate = findFile(path.resolve(workspaceRoot, command))
+    candidate = findFile(path.resolve(workspaceRoot, command), pathExtensions)
   } else {
     for (const entry of (process.env.PATH ?? '').split(';')) {
       const directory = entry.replace(/^"|"$/g, '')
       // 相对和空 PATH 项依赖进程 cwd，与会话工作区未必相同，不能跳过后继续猜。
       const directoryShape = describePath(directory)
       if (directoryShape.rejected || !directoryShape.absolute) return unknown
-      candidate = findFile(path.join(directory, command))
+      candidate = findFile(path.join(directory, command), commandExtensions)
       if (candidate) break
     }
   }
   if (!candidate) return unknown
   try {
     const physical = realpathSync.native(candidate)
-    const stats = statSync(physical)
-    if (!stats.isFile()) return unknown
-    const fingerprint = JSON.stringify([physical.toLowerCase(), stats.dev, stats.ino, stats.size, stats.mtimeMs, stats.ctimeMs])
     const systemRoots = [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.ProgramW6432,
       ...(process.env.SystemRoot ? [path.join(process.env.SystemRoot, 'System32'), path.join(process.env.SystemRoot, 'SysWOW64')] : [])]
+      .filter((root): root is string => typeof root === 'string' && root !== '')
+    const roots = [...trustedRoots, ...systemRoots]
+    const shimFacts = packageManagerShim(command, candidate, physical, roots)
+    const stats = statSync(physical)
+    if (!stats.isFile()) return unknown
     const native = /\.(exe|com)$/i.test(candidate) && /\.(exe|com)$/i.test(physical)
       && normaliseExecutable(command) === normaliseExecutable(physical)
-    const trusted = !relativePath && native && [...trustedRoots, ...systemRoots].some((root) => {
-      if (typeof root !== 'string' || !describePath(root).absolute) return false
-      try { return isWithin(realpathSync.native(root), physical) } catch { return false }
-    })
+    const nativeTrusted = native && withinRoots(roots, physical)
+    // 垫片必须同时命中 trusted root 与同目录 node.exe；packageManagerShim 已经验证。
+    const shimTrusted = shimFacts !== null
+    const trusted = !relativePath && (nativeTrusted || shimTrusted)
+    const fingerprint = JSON.stringify([
+      physical.toLowerCase(), stats.dev, stats.ino, stats.size, stats.mtimeMs, stats.ctimeMs,
+      ...(shimFacts ?? []),
+    ])
     return { command, path: physical, trusted, fingerprint }
   } catch {
     return unknown

@@ -761,6 +761,18 @@ test('[regression] dev_exec binds a verified PATH executable to its absolute pat
   }
 })
 
+test('node test and workspace scripts are allowed, inline evaluation is not', () => {
+  for (const command of [
+    'node .dsh-work/tmp/check-decisions.mjs',
+    'node scripts/build.mjs',
+    'node --test',
+  ]) {
+    assert.equal(decideCommand(command).decision, 'allow', command)
+  }
+  assert.equal(decideCommand('node -e "console.log(1)"').decision, 'ask')
+  assert.equal(decideCommand('node C:\\outside\\script.mjs', { trustedWorkspace: true }).decision, 'deny')
+})
+
 test('PowerShell read-only builtins are classified as file reads/searches and auto-allowed', () => {
   for (const command of [
     "Select-String -Path 'C:\\Tools\\outside\\CMakeCache.txt' -Pattern '^(QT_ROOT):'",

@@ -542,6 +542,9 @@ function clampTimeout(requested: unknown, profileConfig: ProfileConfig, limit: n
 function bindExecutable(command: string, analysis: Analysis): string {
   const executable = analysis.executables?.[0]
   if (!analysis.parseOk || analysis.compound || analysis.dynamic || !executable?.trusted || !executable.path) return command
+  // PowerShell 包管理器垫片（npm.ps1/npm.cmd）保持原命令，让 shell 按自己的
+  // 执行策略和 PATHEXT 解析；绑定脚本路径可能触发执行策略差异。
+  if (!/\.(exe|com)$/i.test(executable.path)) return command
   const parsed = analyseShellCommand(command)
   if (parsed.statements.length !== 1) return command
   const quote = (value: string): string => `'${value.replace(/'/g, "''")}'`

@@ -24,7 +24,7 @@
 | Node | `>=24.9.0`（宿主运行时 24.21.0） |
 | 沙箱 | 默认 `workspace-write`，Windows ACL 后端 |
 | shell 执行器 | `@deepseek-ai/dsh-pwsh-sandbox`（受约束的 PowerShell） |
-| 测试 | 260 个用例（9 个文件：单元 + 集成）在 Node 24.22.3 全部通过，包含真实 Windows Junction。Host 和 Client 严格模式构建通过 |
+| 测试 | 264 个用例（10 个文件：单元 + 集成）在 Node 24.22.3 全部通过，包含真实 Windows Junction。Host 和 Client 严格模式构建通过 |
 | Desktop 实机 | 三个审批按钮、两个设置入口、DeepSeek V4.1 Flash 的批准与拒绝、Provider 故障回落均已验证。见[实机记录](docs/auto-approval-design.md#第四阶段实机验收记录) |
 
 本插件依据的宿主契约记录在 [`docs/research/`](docs/research)：工具链路、shell 执行与沙箱、系统
@@ -71,7 +71,8 @@ workspace:
 ```
 
 关闭后，没有受信任根时每次构建与测试都会询问。构建免确认还要求程序身份可信：安装在用户目录的
-原生工具可通过 `tools.trustedRoots` 配置信任；脚本入口仍需人工确认。
+原生工具可通过 `tools.trustedRoots` 配置信任；一般脚本入口仍需人工确认。可信安装目录中、
+与受信任 `node.exe` 同级的 `npm` / `pnpm` / `yarn` 启动垫片是例外（见“Node 与包管理器”）。
 
 ### 启用审查：输入框下方的权限菜单
 
@@ -322,7 +323,9 @@ tools:
 工作区信任与程序安装目录信任分别配置。默认 `workspace.trustCurrentWorkspace: true`，当前会话
 工作区视为受信任；显式关闭后，只有 `workspace.trustedRoots` 里的目录才允许构建与测试自动运行。
 相对程序路径、缺失的程序、不可信 PATH 遮蔽、
-`.ps1` / `.cmd` / `.bat` 脚本入口，以及无法确认的程序身份都需要人工确认，AI 复核也不能代批。
+普通 `.ps1` / `.cmd` / `.bat` 脚本入口，以及无法确认的程序身份都需要人工确认，AI 复核也不能代批。
+例外是可信安装目录中与受信任 `node.exe` 同级的 `npm` / `pnpm` / `yarn` 垫片：它们按包管理器
+启动器处理，指纹同时覆盖垫片与 `node.exe`。
 链接后的真实路径必须仍在可信目录内。`--version` / `--help` 不豁免身份校验。
 
 `dev_exec` 的可信单命令执行时会绑定真实程序的绝对路径；包括原始 shell 和持久终端在内的
@@ -344,6 +347,15 @@ tools:
 `windows-dev` 的允许语义，凭据/受保护路径仍然硬拒绝。注册表、证书、环境变量等 Provider 路径
 （`HKLM:`、`Cert:`、`Env:` 等）仍然落到 `unknown`，变量和子表达式仍然是动态命令。若 PATH 中
 真的存在同名原生文件，程序身份按真实文件判定，不会因为名字相同就信任。
+
+### Node 与包管理器
+
+- `node <工作区内 .js/.mjs/.cjs/.ts>`：文件名包含 test/spec/check/lint 或带 `--test` 时归为
+  `test`，其余归为 `build`；脚本目标必须留在工作区内，`node -e/--eval/--print` 仍然是未知
+  动态命令，`--inspect` 仍因联网意图需要确认；
+- `npm` / `pnpm` / `yarn`：只有位于可信安装目录、且同目录存在受信任 `node.exe` 的 `.ps1`/`.cmd`
+  垫片才被信任；否则仍然是脚本入口，需要人工确认；
+- 垫片的指纹同时包含垫片文件和 `node.exe`，运行前替换任意一个都会使快照失效。
 
 ### 三个预设
 
@@ -536,11 +548,11 @@ ID、原因码与所依据的事实——但不会运行任何东西。`validate
 
 ```powershell
 node node_modules/typescript/bin/tsc -p tsconfig.json
-node --experimental-test-isolation=none --test dist/tests/unit/config.test.js dist/tests/unit/audit.test.js dist/tests/unit/paths.test.js dist/tests/unit/powershell.test.js dist/tests/unit/settings-api.test.js dist/tests/unit/client-approval.test.js dist/tests/unit/review.test.js dist/tests/integration/plugin.test.js dist/tests/integration/review.test.js
+node --experimental-test-isolation=none --test dist/tests/unit/config.test.js dist/tests/unit/audit.test.js dist/tests/unit/executables.test.js dist/tests/unit/paths.test.js dist/tests/unit/powershell.test.js dist/tests/unit/settings-api.test.js dist/tests/unit/client-approval.test.js dist/tests/unit/review.test.js dist/tests/integration/plugin.test.js dist/tests/integration/review.test.js
 ```
 
 第一条命令把 Host 的 `src/**/*.ts` 与 `tests/**/*.ts` 编译到 `dist/`（入口是 `dist/src/index.js`，
-编译后的测试在 `dist/tests/`）；第二条命令在编译产物上运行 9 个测试文件。Windows 沙箱会阻止测试
+编译后的测试在 `dist/tests/`）；第二条命令在编译产物上运行 10 个测试文件。Windows 沙箱会阻止测试
 运行器为每个文件启动子进程（管道 stdio 上是 `spawn EPERM`），所以 `--experimental-test-isolation=none`
 让运行器在同一个进程内跑完全部文件。直接 `node dist/tests/unit/config.test.js` 运行单个文件同样
 可行。`npm run build` 编译 Host 与 Client；`npm test` 先编译两者，再运行全部测试。

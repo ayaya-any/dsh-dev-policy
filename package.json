@@ -38,7 +38,7 @@
     "build:client": "node node_modules/typescript/bin/tsc -p tsconfig.client.json",
     "typecheck": "node node_modules/typescript/bin/tsc -p tsconfig.json --noEmit",
     "pretest": "node node_modules/typescript/bin/tsc -p tsconfig.json && node node_modules/typescript/bin/tsc -p tsconfig.client.json",
-    "test": "node --experimental-test-isolation=none --test dist/tests/unit/config.test.js dist/tests/unit/audit.test.js dist/tests/unit/paths.test.js dist/tests/unit/powershell.test.js dist/tests/unit/settings-api.test.js dist/tests/unit/client-approval.test.js dist/tests/unit/review.test.js dist/tests/integration/plugin.test.js dist/tests/integration/review.test.js",
+    "test": "node --experimental-test-isolation=none --test dist/tests/unit/config.test.js dist/tests/unit/audit.test.js dist/tests/unit/executables.test.js dist/tests/unit/paths.test.js dist/tests/unit/powershell.test.js dist/tests/unit/settings-api.test.js dist/tests/unit/client-approval.test.js dist/tests/unit/review.test.js dist/tests/integration/plugin.test.js dist/tests/integration/review.test.js",
     "acceptance:discover": "node scripts/acceptance/approval-card.mjs discover",
     "acceptance:run": "node scripts/acceptance/approval-card.mjs run --confirm",
     "acceptance:self-test": "node scripts/acceptance/approval-card.mjs --self-test"
