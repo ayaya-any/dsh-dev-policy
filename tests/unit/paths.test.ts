@@ -340,8 +340,9 @@ test('physicalPath resolves a real directory junction', async (t) => {
     if (junctionCreated) {
       const linked = await physicalPath(junction)
       assert.equal(linked.exists, true)
-      // Node 的 lstat 将 Windows junction 也报告为 symbolic link；物理目标仍须精确核对。
-      assert.equal(linked.linkKind, 'symlink')
+      // Node 的 lstat 在 Windows 上把 junction 报告为目录；实现按 realpath 与父目录比较区分，
+      // 因此这里必须看到 'junction'，物理目标仍须精确核对。
+      assert.equal(linked.linkKind, 'junction')
       assert.equal(linked.error, null)
       assert.equal(normalisePath(linked.physical).toLowerCase(), normalisePath(target).toLowerCase())
 

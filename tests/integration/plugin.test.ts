@@ -539,7 +539,18 @@ test('[regression] executable junctions cannot escape a trusted installation roo
     } })
     assert.equal(runtime.management.explainCommand(`"${join(trusted, 'link', 'git.exe')}" status`, workspace).decision, 'ask')
   } finally {
-    rmSync(workspace, { recursive: true, force: true })
+    // Windows 上删除含 junction 的目录树可能因为重解析点返回 ENOTEMPTY；
+    // 先摘掉链接，再容忍清理失败，避免把清理错误当成策略失败。
+    try {
+      rmSync(join(trusted, 'link'), { recursive: true, force: true })
+    } catch {
+      // 链接可能已被清理或无法删除；继续尝试删除外层目录。
+    }
+    try {
+      rmSync(workspace, { recursive: true, force: true })
+    } catch {
+      // 临时目录清理失败不应改变断言结论。
+    }
   }
 })
 
