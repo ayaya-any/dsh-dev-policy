@@ -79,6 +79,10 @@ test('默认信任用户级 .cargo/bin 中的原生工具', () => {
     const identity = resolveExecutableIdentity('cargo', [], WORKSPACE)
     assert.equal(identity.trusted, true)
     assert.ok(identity.path !== null && identity.path.toLowerCase().endsWith('cargo.exe'))
+
+    // 用户名下的非工具链程序不能借同一目录获得信任。
+    writeFileSync(join(bin, 'git.exe'), '')
+    assert.equal(resolveExecutableIdentity('git', [], WORKSPACE).trusted, false)
   } finally {
     process.env.PATH = previousPath
     process.env.USERPROFILE = previousProfile

@@ -45,6 +45,22 @@ function defaultToolRoots(): string[] {
   ]
 }
 
+/**
+ * 用户级工具链目录只对这些工具名授予信任。
+ *
+ * 不能把用户目录里的任意 `git.exe`/`ssh.exe` 也当成可信程序；否则 PATH 遮蔽
+ * 就能借一个用户可写目录绕过程序身份检查。
+ */
+const USER_TOOL_PROGRAMS: ReadonlySet<string> = new Set([
+  'cargo', 'rustc', 'rustdoc', 'rustup', 'rustfmt', 'cargo-clippy', 'cargo-fmt',
+  'clippy-driver', 'rust-analyzer',
+  'go', 'gofmt', 'goimports', 'golangci-lint', 'staticcheck',
+  'python', 'python3', 'py', 'pip', 'pip3', 'pytest', 'ruff', 'black', 'isort',
+  'autopep8', 'yapf', 'flake8', 'mypy', 'pylint', 'pyright', 'poetry', 'pipenv', 'uv',
+  'cmake', 'ctest', 'cpack', 'ninja', 'make', 'gmake',
+  'mvn', 'gradle',
+])
+
 /** 判断路径是否在任一可信根目录内；无法解析的根目录跳过。 */
 function withinRoots(roots: readonly string[], target: string): boolean {
   for (const root of roots) {
@@ -159,14 +175,19 @@ export function resolveExecutableIdentity(command: string, trustedRoots: readonl
     const systemRoots = [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.ProgramW6432,
       ...(process.env.SystemRoot ? [path.join(process.env.SystemRoot, 'System32'), path.join(process.env.SystemRoot, 'SysWOW64')] : [])]
       .filter((root): root is string => typeof root === 'string' && root !== '')
-    const roots = [...trustedRoots, ...systemRoots, ...defaultToolRoots()]
+    const trustedInstallRoots = [...trustedRoots, ...systemRoots]
+    const userToolRoots = defaultToolRoots()
+    const roots = [...trustedInstallRoots, ...userToolRoots]
+    const base = normaliseExecutable(command)
     const shimFacts = packageManagerShim(command, candidate, physical, roots)
     const stats = statSync(physical)
     if (!stats.isFile()) return unknown
     const native = /\.(exe|com)$/i.test(candidate) && /\.(exe|com)$/i.test(physical)
-      && normaliseExecutable(command) === normaliseExecutable(physical)
-    const nativeTrusted = native && withinRoots(roots, physical)
-    const base = normaliseExecutable(command)
+      && base === normaliseExecutable(physical)
+    const nativeTrusted = native && withinRoots(trustedInstallRoots, physical)
+    const userToolTrusted = native && base !== null
+      && USER_TOOL_PROGRAMS.has(base)
+      && withinRoots(userToolRoots, physical)
     const rustupProxy = base !== null
       && RUSTUP_PROXIES.has(base)
       && /^rustup\.exe$/i.test(path.basename(physical))
@@ -174,7 +195,8 @@ export function resolveExecutableIdentity(command: string, trustedRoots: readonl
     // 垫片必须同时命中 trusted root 与同目录 node.exe；packageManagerShim 已经验证。
     const shimTrusted = shimFacts !== null
     const buildShimTrusted = buildToolShim(command, physical, roots)
-    const trusted = !relativePath && (nativeTrusted || rustupProxy || shimTrusted || buildShimTrusted)
+    const trusted = !relativePath
+      && (nativeTrusted || userToolTrusted || rustupProxy || shimTrusted || buildShimTrusted)
     const fingerprint = JSON.stringify([
       physical.toLowerCase(), stats.dev, stats.ino, stats.size, stats.mtimeMs, stats.ctimeMs,
       ...(shimFacts ?? []),

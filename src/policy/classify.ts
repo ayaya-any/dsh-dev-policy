@@ -454,7 +454,7 @@ function classifyNode({ args }: AdapterInput): AdapterOutcome {
   }
   const positionals = args.filter((arg) => !isOption(arg))
   const script = positionals.find((arg) => /\.(?:c|m)?js$/i.test(arg) || /\.ts$/i.test(arg)) ?? null
-  const testing = flags.has('--test') || positionals.some((arg) => /(^|[\\/])[^\\/]*(?:test|spec|check|lint)[^\\/]*\.(?:c|m)?js$/i.test(arg))
+  const testing = flags.has('--test') || positionals.some((arg) => /(^|[\\/])[^\\/]*(?:test|spec|check|lint)[^\\/]*\.(?:(?:c|m)?js|ts)$/i.test(arg))
   if (testing) {
     return result({
       subcommand: 'test',
@@ -924,12 +924,16 @@ function isMsvcOption(arg: string): boolean {
 }
 
 /** 分析 `cl` / `link` / `lib` / `nmake` / `devenv` 等 MSVC 工具链命令。 */
-function classifyMsvcToolchain({ args }: AdapterInput): AdapterOutcome {
-  return result({
-    subcommand: 'build',
-    operations: [OPERATION.BUILD],
-    targets: args.filter((arg) => !isMsvcOption(arg)),
-  })
+function classifyMsvcToolchain({ program, args }: AdapterInput): AdapterOutcome {
+  const name = program.toLowerCase()
+  const plain = args.filter((arg) => !isMsvcOption(arg))
+  if (name === 'nmake' || name === 'devenv' || name === 'vcbuild') {
+    return result({ subcommand: 'build', operations: [OPERATION.BUILD], targets: plain.slice(0, 1) })
+  }
+  // 只把源码/对象/库等文件当作目标；`/I` 的包含目录、`/LIBPATH` 等
+  // 外部读取路径不应触发布局边界。
+  const targets = plain.filter((arg) => /\.(?:c|cc|cpp|cxx|h|hpp|obj|lib|def|res|rc|sln|vcxproj)$/i.test(arg))
+  return result({ subcommand: 'build', operations: [OPERATION.BUILD], targets })
 }
 
 /** 分析 `vstest.console` / `vstest`：运行测试。 */
@@ -1100,7 +1104,7 @@ function classifyGo({ args }: AdapterInput): AdapterOutcome {
   const subcommand = (args.find((arg) => !isOption(arg)) ?? '').toLowerCase()
   const positionals = args.filter((arg) => !isOption(arg))
   // `./...` / `example.com/...` 是 Go 包模式，不是文件系统路径。
-  const files = positionals.slice(1).filter((arg) => !arg.includes('...'))
+  const files = positionals.slice(1).filter(isGoTarget)
   switch (subcommand) {
     case 'build':
     case 'run':
@@ -1152,16 +1156,42 @@ function classifyMake({ args }: AdapterInput): AdapterOutcome {
   })
 }
 
+/** 取出不属于选项或选项值的裸参数。 */
+function positionalValues(args: string[], valueOptions: readonly string[]): string[] {
+  const values = new Set(valueOptions.map((option) => option.toLowerCase()))
+  const result: string[] = []
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]
+    if (isOption(arg)) {
+      const [flag, inline] = arg.split('=', 2)
+      if (inline === undefined && values.has(flag.toLowerCase())) index += 1
+      continue
+    }
+    result.push(arg)
+  }
+  return result
+}
+
+/** Go 的包模式/导入路径不是文件系统目标。 */
+function isGoTarget(arg: string): boolean {
+  if (arg.includes('...')) return false
+  return arg === '.' || arg.startsWith('./') || arg.startsWith('.\\')
+    || /^[A-Za-z]:[\\/]/.test(arg) || arg.startsWith('\\\\')
+}
+
 /** 分析 Java 编译/运行/打包。 */
 function classifyJava({ args }: AdapterInput): AdapterOutcome {
   if (hasFlag(args, ['-version', '--version', '-h', '--help'])) {
     return result({ subcommand: null, operations: [OPERATION.TOOL_INFO] })
   }
-  const positionals = args.filter((arg) => !isOption(arg))
+  const positionals = positionalValues(args, [
+    '-cp', '-classpath', '-jar', '-d', '-sourcepath', '--module-path', '-p',
+    '--add-modules', '--add-opens', '--add-exports', '-m', '--module',
+  ])
   return result({
     subcommand: 'build',
     operations: [OPERATION.BUILD],
-    targets: [...optionValues(args, ['-jar', '-cp', '-classpath', '-d']), ...positionals],
+    targets: [...optionValues(args, ['-jar', '-d']), ...positionals],
   })
 }
 

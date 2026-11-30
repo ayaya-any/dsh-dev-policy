@@ -794,6 +794,14 @@ test('common Python, Go, Java and lint commands are classified', () => {
   assert.equal(decideCommand('go install example').decision, 'deny')
   assert.equal(decideCommand('mvn deploy').decision, 'ask')
   assert.equal(decideCommand('gradle publish').decision, 'ask')
+
+  // 常见选项值/包模式不能被误当成越界目标。
+  assert.equal(decideCommand('go test -run Test.* ./...').decision, 'allow')
+  assert.equal(decideCommand('java -cp "lib/*" Main').decision, 'allow')
+  assert.equal(decideCommand('javac -cp "lib/*" -d build Main.java').decision, 'allow')
+  assert.equal(decideCommand('cl /I C:\\outside main.cpp').decision, 'allow')
+  assert.equal(decideCommand('node check.test.ts').decision, 'allow')
+  assert.equal(decideCommand('cl C:\\outside\\main.cpp').decision, 'deny')
 })
 
 test('cmake, cargo and MSVC build/test commands are auto-allowed', () => {

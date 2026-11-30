@@ -362,7 +362,9 @@ tools:
 - 程序身份：CMake/MSVC 通常位于 `Program Files`，默认可信；`cargo`/`rustc` 的 rustup 代理、
   Go/Python 的用户级工具链、`%APPDATA%\Python` 脚本、`.local/bin`、`.dotnet/tools` 与 pyenv
   垫片也在默认可信目录内；Maven/Gradle 位于 `Program Files` 的 `.cmd`/`.bat` 启动器同样可信。
-  其它用户级安装仍可通过 `tools.trustedRoots` 追加。
+  其它用户级安装仍可通过 `tools.trustedRoots` 追加。用户级默认目录只对
+  Cargo/Go/Python/CMake/Maven/Gradle 等工具名白名单生效，不会因为目录里存在同名
+  `git.exe`/`ssh.exe` 就信任它。
 
 ### Python、Go、Java 与代码质量工具
 
