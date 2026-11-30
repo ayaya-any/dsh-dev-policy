@@ -506,6 +506,31 @@ const ADAPTER_TABLE: Record<string, AdapterFn> = {
   python: classifyPython,
   python3: classifyPython,
   py: classifyPython,
+  go: classifyGo,
+  gofmt: classifyFormatter,
+  goimports: classifyFormatter,
+  'golangci-lint': classifyLinter,
+  staticcheck: classifyLinter,
+  make: classifyMake,
+  gmake: classifyMake,
+  java: classifyJava,
+  javac: classifyJava,
+  jar: classifyJava,
+  mvn: classifyMaven,
+  mvnw: classifyMaven,
+  gradle: classifyGradle,
+  gradlew: classifyGradle,
+  ruff: classifyRuff,
+  black: classifyFormatter,
+  isort: classifyFormatter,
+  autopep8: classifyFormatter,
+  yapf: classifyFormatter,
+  flake8: classifyLinter,
+  mypy: classifyLinter,
+  pylint: classifyLinter,
+  pyright: classifyLinter,
+  'clang-format': classifyFormatter,
+  rustfmt: classifyFormatter,
   vcpkg: classifyVcpkg,
   conan: classifyConan,
   nuget: classifyNuget,
@@ -1009,16 +1034,193 @@ function classifyUv({ args }: AdapterInput): AdapterOutcome {
   }
 }
 
-/** 分析 `python`：只认 `-m` 后面那几种能明确分类的模块。 */
+/** 分析 `python`：脚本、`-m` 模块和版本查询分开归类。 */
 function classifyPython({ args, options }: AdapterInput): AdapterOutcome {
+  if (hasFlag(args, ['-c', '--command'])) {
+    return result({
+      subcommand: null,
+      operations: [OPERATION.UNKNOWN],
+      warnings: ['`python -c` 会执行内联代码，不能静态分析。'],
+    })
+  }
+  if (hasFlag(args, ['-V', '--version', '-h', '--help'])) {
+    return result({ subcommand: null, operations: [OPERATION.TOOL_INFO] })
+  }
   if (args.includes('-m')) {
-    const module = args[args.indexOf('-m') + 1]
-    if (module === 'pytest') return result({ subcommand: 'pytest', operations: [OPERATION.TEST] })
-    // `-m pip` 剩下的参数就是一次普通的 `pip` 调用，交给 `pip` 适配器处理。
-    if (module === 'pip') return classifyPip({ program: 'pip', args: args.slice(args.indexOf('-m') + 2), options })
-    if (module === 'build') return result({ subcommand: 'build', operations: [OPERATION.BUILD] })
+    const index = args.indexOf('-m')
+    const module = (args[index + 1] ?? '').toLowerCase()
+    const rest = args.slice(index + 2)
+    if (module === 'pytest' || module === 'unittest') {
+      return result({ subcommand: module, operations: [OPERATION.TEST] })
+    }
+    if (module === 'pip') return classifyPip({ program: 'pip', args: rest, options })
+    if (module === 'build' || module === 'compileall' || module === 'py_compile') {
+      return result({ subcommand: module, operations: [OPERATION.BUILD] })
+    }
+    if (module === 'venv' || module === 'virtualenv') {
+      return result({
+        subcommand: module,
+        operations: [OPERATION.BUILD],
+        targets: rest.filter((arg) => !isOption(arg)).slice(0, 1),
+      })
+    }
+    if (module === 'ruff' || module === 'black' || module === 'isort' || module === 'flake8'
+        || module === 'mypy' || module === 'pylint' || module === 'pyright') {
+      return classifyPythonTool(module, rest)
+    }
+    return result({ subcommand: module || null, operations: [OPERATION.UNKNOWN] })
+  }
+  const script = args.find((arg) => !isOption(arg) && /\.py$/i.test(arg)) ?? null
+  if (script !== null && !/[$`]/.test(script)) {
+    const testing = /(^|[\\/])[^\\/]*(?:test|check|lint)[^\\/]*\.py$/i.test(script)
+    return result({
+      subcommand: testing ? 'test' : 'run',
+      operations: [testing ? OPERATION.TEST : OPERATION.BUILD],
+      targets: [script],
+    })
   }
   return result({ subcommand: null, operations: [OPERATION.UNKNOWN], targets: args.filter((arg) => !isOption(arg)).slice(0, 1) })
+}
+
+/** 分析 Python 格式/静态检查工具。 */
+function classifyPythonTool(program: string, args: string[]): AdapterOutcome {
+  const name = program.toLowerCase()
+  const subcommand = (args.find((arg) => !isOption(arg)) ?? '').toLowerCase()
+  const formatting = name === 'black' || name === 'isort'
+    || (name === 'ruff' && (subcommand === 'format' || subcommand === 'fix'))
+  return result({
+    subcommand: name === 'ruff' ? subcommand || 'check' : name,
+    operations: [formatting ? OPERATION.BUILD : OPERATION.TEST],
+    targets: args.filter((arg) => !isOption(arg) && !arg.startsWith('-')).slice(0, 16),
+  })
+}
+
+/** 分析 `go` 子命令。 */
+function classifyGo({ args }: AdapterInput): AdapterOutcome {
+  const subcommand = (args.find((arg) => !isOption(arg)) ?? '').toLowerCase()
+  const positionals = args.filter((arg) => !isOption(arg))
+  // `./...` / `example.com/...` 是 Go 包模式，不是文件系统路径。
+  const files = positionals.slice(1).filter((arg) => !arg.includes('...'))
+  switch (subcommand) {
+    case 'build':
+    case 'run':
+    case 'clean':
+      return result({
+        subcommand,
+        operations: [OPERATION.BUILD],
+        targets: [...optionValues(args, ['-o']), ...files],
+      })
+    case 'test':
+    case 'vet':
+      return result({ subcommand, operations: [OPERATION.TEST], targets: files })
+    case 'fmt':
+      return result({ subcommand, operations: [OPERATION.BUILD], targets: files })
+    case 'mod': {
+      const action = (positionals[1] ?? '').toLowerCase()
+      if (action === 'tidy' || action === 'download' || action === 'vendor') {
+        return result({ subcommand: `mod ${action}`, operations: [OPERATION.DEPENDENCY_RESTORE], requiresNetwork: true })
+      }
+      if (action === 'why' || action === 'graph') {
+        return result({ subcommand: `mod ${action}`, operations: [OPERATION.GIT_READ] })
+      }
+      return result({ subcommand: 'mod', operations: [OPERATION.BUILD] })
+    }
+    case 'get':
+      return result({ subcommand, operations: [OPERATION.DEPENDENCY_INSTALL], requiresNetwork: true })
+    case 'install':
+      return result({ subcommand, operations: [OPERATION.GLOBAL_INSTALL] })
+    case 'list':
+      return result({ subcommand, operations: [OPERATION.GIT_READ] })
+    case 'env':
+    case 'version':
+    case 'help':
+      return result({ subcommand, operations: [OPERATION.TOOL_INFO] })
+    default:
+      return result({ subcommand: subcommand || null, operations: [OPERATION.UNKNOWN] })
+  }
+}
+
+/** 分析 `make` / `gmake`：构建目标。 */
+function classifyMake({ args }: AdapterInput): AdapterOutcome {
+  return result({
+    subcommand: 'build',
+    operations: [OPERATION.BUILD],
+    targets: [
+      ...optionValues(args, ['-C', '-f']),
+      ...args.filter((arg) => !isOption(arg)),
+    ],
+  })
+}
+
+/** 分析 Java 编译/运行/打包。 */
+function classifyJava({ args }: AdapterInput): AdapterOutcome {
+  if (hasFlag(args, ['-version', '--version', '-h', '--help'])) {
+    return result({ subcommand: null, operations: [OPERATION.TOOL_INFO] })
+  }
+  const positionals = args.filter((arg) => !isOption(arg))
+  return result({
+    subcommand: 'build',
+    operations: [OPERATION.BUILD],
+    targets: [...optionValues(args, ['-jar', '-cp', '-classpath', '-d']), ...positionals],
+  })
+}
+
+/** 分析 Maven：测试/构建/发布分开归类。 */
+function classifyMaven({ args }: AdapterInput): AdapterOutcome {
+  const goals = args.filter((arg) => !isOption(arg) && !arg.startsWith('-D'))
+  const deploy = goals.some((goal) => /(^|:)deploy$/i.test(goal))
+  if (deploy) {
+    return result({ subcommand: goals.join(' '), operations: [OPERATION.GIT_REMOTE_WRITE], requiresNetwork: true })
+  }
+  const testing = goals.some((goal) => /(^|:)(test|verify|check)$/i.test(goal))
+  return result({
+    subcommand: goals.join(' '),
+    operations: [testing ? OPERATION.TEST : OPERATION.BUILD],
+    targets: optionValues(args, ['-f', '--file']),
+  })
+}
+
+/** 分析 Gradle：测试/构建/发布分开归类。 */
+function classifyGradle({ args }: AdapterInput): AdapterOutcome {
+  const tasks = args.filter((arg) => !isOption(arg) && !arg.startsWith('-P') && !arg.startsWith('-D'))
+  const publish = tasks.some((task) => /publish/i.test(task))
+  const testing = tasks.some((task) => /(^|:)(test|check)$/i.test(task))
+  return result({
+    subcommand: tasks.join(' '),
+    operations: [publish ? OPERATION.GIT_REMOTE_WRITE : testing ? OPERATION.TEST : OPERATION.BUILD],
+    requiresNetwork: publish,
+    targets: optionValues(args, ['-p', '--project-dir']),
+  })
+}
+
+/** 分析独立的格式化/静态检查工具。 */
+function classifyLinter({ args }: AdapterInput): AdapterOutcome {
+  const positionals = args.filter((arg) => !isOption(arg) && !arg.startsWith('-'))
+  return result({
+    subcommand: null,
+    operations: [OPERATION.TEST],
+    targets: positionals.slice(0, 16),
+  })
+}
+
+/** 分析独立的格式化工具。 */
+function classifyFormatter({ args }: AdapterInput): AdapterOutcome {
+  return result({
+    subcommand: 'format',
+    operations: [OPERATION.BUILD],
+    targets: args.filter((arg) => !isOption(arg) && !arg.startsWith('-')).slice(0, 16),
+  })
+}
+
+/** 分析 `ruff`：check 是测试，format/fix 会写文件。 */
+function classifyRuff({ args }: AdapterInput): AdapterOutcome {
+  const subcommand = (args.find((arg) => !isOption(arg)) ?? '').toLowerCase()
+  const formatting = subcommand === 'format' || subcommand === 'fix'
+  return result({
+    subcommand: subcommand || 'check',
+    operations: [formatting ? OPERATION.BUILD : OPERATION.TEST],
+    targets: args.filter((arg) => !isOption(arg)).slice(1).slice(0, 16),
+  })
 }
 
 /** 分析 `vcpkg` 子命令。 */

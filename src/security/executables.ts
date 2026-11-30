@@ -14,19 +14,34 @@ export interface ExecutableIdentity {
 /** 可信安装目录下、同目录带有可信 node.exe 的包管理器启动垫片。 */
 const PACKAGE_MANAGER_SHIMS: ReadonlySet<string> = new Set(['npm', 'pnpm', 'yarn'])
 
+/** 可信安装目录中的构建工具启动垫片（Maven/Gradle 的 .cmd/.bat）。 */
+const BUILD_TOOL_SHIMS: ReadonlySet<string> = new Set(['mvn', 'gradle'])
+
 /** rustup 暴露的工具代理；真实文件是 rustup.exe，命令名与文件名不同。 */
 const RUSTUP_PROXIES: ReadonlySet<string> = new Set([
-  'cargo', 'rustc', 'rustdoc', 'rustup', 'cargo-clippy', 'cargo-fmt', 'clippy-driver',
-  'rust-gdb', 'rust-lldb', 'rls',
+  'cargo', 'rustc', 'rustdoc', 'rustup', 'rustfmt', 'cargo-clippy', 'cargo-fmt', 'clippy-driver',
+  'rust-gdb', 'rust-lldb', 'rls', 'rust-analyzer',
 ])
 
 /** 默认信任的用户级工具链目录（可由 tools.trustedRoots 追加，但不可删除）。 */
 function defaultToolRoots(): string[] {
   const profile = process.env.USERPROFILE ?? ''
   if (profile === '') return []
+  const local = process.env.LOCALAPPDATA ?? ''
+  const roaming = process.env.APPDATA ?? ''
   return [
     path.join(profile, '.cargo', 'bin'),
     path.join(profile, '.rustup', 'toolchains'),
+    path.join(profile, 'go', 'bin'),
+    path.join(profile, '.local', 'bin'),
+    path.join(profile, '.dotnet', 'tools'),
+    path.join(profile, '.pyenv', 'pyenv-win', 'shims'),
+    ...(local === '' ? [] : [
+      path.join(local, 'Programs', 'Python'),
+      path.join(local, 'Programs', 'Go', 'bin'),
+      path.join(local, 'Programs', 'CMake', 'bin'),
+    ]),
+    ...(roaming === '' ? [] : [path.join(roaming, 'Python')]),
   ]
 }
 
@@ -83,6 +98,19 @@ function packageManagerShim(
   const nodeFacts = fileFacts(nodePhysical)
   if (nodeFacts === null) return null
   return nodeFacts
+}
+
+/**
+ * 可信安装目录中的 Maven/Gradle 批处理启动器。
+ *
+ * 它们本身是 `.cmd`/`.bat`，无法当作原生程序；只有在可信安装根目录内才信任。
+ * 工作区里的 `mvnw`/`gradlew` 不在此范围内，仍然需要人工确认。
+ */
+function buildToolShim(command: string, physical: string, roots: readonly string[]): boolean {
+  const base = normaliseExecutable(command)
+  if (base === null || !BUILD_TOOL_SHIMS.has(base)) return false
+  if (!/\.(cmd|bat|ps1)$/i.test(physical)) return false
+  return withinRoots(roots, physical)
 }
 
 /** 只自动信任原生程序、rustup 代理与可信安装目录中的包管理器垫片。 */
@@ -145,7 +173,8 @@ export function resolveExecutableIdentity(command: string, trustedRoots: readonl
       && withinRoots(roots, physical)
     // 垫片必须同时命中 trusted root 与同目录 node.exe；packageManagerShim 已经验证。
     const shimTrusted = shimFacts !== null
-    const trusted = !relativePath && (nativeTrusted || rustupProxy || shimTrusted)
+    const buildShimTrusted = buildToolShim(command, physical, roots)
+    const trusted = !relativePath && (nativeTrusted || rustupProxy || shimTrusted || buildShimTrusted)
     const fingerprint = JSON.stringify([
       physical.toLowerCase(), stats.dev, stats.ino, stats.size, stats.mtimeMs, stats.ctimeMs,
       ...(shimFacts ?? []),

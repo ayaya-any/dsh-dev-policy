@@ -48,6 +48,24 @@ test('垫片缺少同级 node.exe 时不可信', () => {
   }
 })
 
+test('可信目录中的 Maven/Gradle 批处理垫片可信，任意脚本仍不可信', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'dsh-executable-build-shim-'))
+  const previousPath = process.env.PATH
+  try {
+    writeFileSync(join(directory, 'mvn.cmd'), '@echo off\r\n')
+    process.env.PATH = directory
+    const mvn = resolveExecutableIdentity('mvn', [directory], WORKSPACE)
+    assert.equal(mvn.trusted, true)
+    assert.ok(mvn.path !== null && mvn.path.toLowerCase().endsWith('mvn.cmd'))
+
+    writeFileSync(join(directory, 'custom.cmd'), '@echo off\r\n')
+    assert.equal(resolveExecutableIdentity('custom', [directory], WORKSPACE).trusted, false)
+  } finally {
+    process.env.PATH = previousPath
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
 test('默认信任用户级 .cargo/bin 中的原生工具', () => {
   const profile = mkdtempSync(join(tmpdir(), 'dsh-executable-profile-'))
   const bin = join(profile, '.cargo', 'bin')

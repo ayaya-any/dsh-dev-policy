@@ -24,7 +24,7 @@
 | Node | `>=24.9.0`（宿主运行时 24.21.0） |
 | 沙箱 | 默认 `workspace-write`，Windows ACL 后端 |
 | shell 执行器 | `@deepseek-ai/dsh-pwsh-sandbox`（受约束的 PowerShell） |
-| 测试 | 266 个用例（10 个文件：单元 + 集成）在 Node 24.22.3 全部通过，包含真实 Windows Junction。Host 和 Client 严格模式构建通过 |
+| 测试 | 268 个用例（10 个文件：单元 + 集成）在 Node 24.22.3 全部通过，包含真实 Windows Junction。Host 和 Client 严格模式构建通过 |
 | Desktop 实机 | 三个审批按钮、两个设置入口、DeepSeek V4.1 Flash 的批准与拒绝、Provider 故障回落均已验证。见[实机记录](docs/auto-approval-design.md#第四阶段实机验收记录) |
 
 本插件依据的宿主契约记录在 [`docs/research/`](docs/research)：工具链路、shell 执行与沙箱、系统
@@ -359,9 +359,23 @@ tools:
   保留联网/依赖语义；
 - `msbuild`、`cl`、`clang-cl`、`link`、`lib`、`nmake`、`devenv`、`vcbuild` → `build`；
   `vstest.console` / `vstest` → `test`。MSVC 的 `/p:`、`/Fo` 等选项不会被当成目标；
-- 程序身份：CMake/MSVC 通常位于 `Program Files`，默认可信；`cargo`/`rustc` 的 rustup 代理
-  默认信任 `%USERPROFILE%\.cargo\bin` 与 `%USERPROFILE%\.rustup\toolchains`。用户级安装
-  的其它工具链仍可通过 `tools.trustedRoots` 追加。
+- 程序身份：CMake/MSVC 通常位于 `Program Files`，默认可信；`cargo`/`rustc` 的 rustup 代理、
+  Go/Python 的用户级工具链、`%APPDATA%\Python` 脚本、`.local/bin`、`.dotnet/tools` 与 pyenv
+  垫片也在默认可信目录内；Maven/Gradle 位于 `Program Files` 的 `.cmd`/`.bat` 启动器同样可信。
+  其它用户级安装仍可通过 `tools.trustedRoots` 追加。
+
+### Python、Go、Java 与代码质量工具
+
+- Python：`python script.py` 按 build/test 分类；`python -m pytest/unittest` → test；
+  `python -m build/compileall/py_compile/venv/virtualenv` → build；`python -m pip` 沿用 pip 语义；
+  `python -c`、未知模块和 `http.server` 仍需确认；
+- Go：`go build/run/clean/fmt` → build；`go test/vet` → test；`go mod why/graph` 只读；
+  `go mod tidy/download/vendor`、`go get` 保留依赖/联网确认；`go install` 拒绝；`gofmt`/`goimports`
+  归为格式化；
+- Java：`java`/`javac`/`jar` → build；`mvn test/package/install` 等按 Gradle/Maven 目标归为 test/build，
+  `mvn deploy`、`gradle publish` 仍因联网写需要确认；`mvnw`/`gradlew` 是项目脚本，仍按脚本身份处理；
+- 格式化/静态检查：`ruff check`、`mypy`、`pylint`、`pyright`、`flake8`、`golangci-lint`、`staticcheck`
+  归为 test；`black`、`isort`、`ruff format/fix`、`clang-format`、`rustfmt` 归为 build。
 
 ### Node 与包管理器
 

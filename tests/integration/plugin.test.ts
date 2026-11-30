@@ -761,6 +761,41 @@ test('[regression] dev_exec binds a verified PATH executable to its absolute pat
   }
 })
 
+test('common Python, Go, Java and lint commands are classified', () => {
+  for (const command of [
+    'python -m pytest',
+    'python -m unittest',
+    'python script.py',
+    'python -m venv .venv',
+    'python -m ruff check .',
+    'python -m black .',
+    'go build ./...',
+    'go test ./...',
+    'go fmt ./...',
+    'go vet ./...',
+    'go mod why example',
+    'make',
+    'make test',
+    'java -jar app.jar',
+    'javac Main.java',
+    'mvn test',
+    'mvn package',
+    'gradle test',
+    'gradle build',
+    'ruff check .',
+    'black .',
+    'mypy .',
+  ]) {
+    assert.equal(decideCommand(command).decision, 'allow', command)
+  }
+  assert.equal(decideCommand('python -c "print(1)"').decision, 'ask')
+  assert.equal(decideCommand('python -m http.server').decision, 'ask')
+  assert.equal(decideCommand('go mod tidy').decision, 'ask')
+  assert.equal(decideCommand('go install example').decision, 'deny')
+  assert.equal(decideCommand('mvn deploy').decision, 'ask')
+  assert.equal(decideCommand('gradle publish').decision, 'ask')
+})
+
 test('cmake, cargo and MSVC build/test commands are auto-allowed', () => {
   for (const command of [
     'cargo build',
