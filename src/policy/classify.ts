@@ -485,8 +485,19 @@ const ADAPTER_TABLE: Record<string, AdapterFn> = {
   pnpm: classifyNpm,
   yarn: classifyNpm,
   cmake: classifyCmake,
+  ctest: classifyCtest,
+  cpack: classifyCpack,
   ninja: classifyNinja,
   msbuild: classifyMsbuild,
+  cl: classifyMsvcToolchain,
+  'clang-cl': classifyMsvcToolchain,
+  link: classifyMsvcToolchain,
+  lib: classifyMsvcToolchain,
+  nmake: classifyMsvcToolchain,
+  devenv: classifyMsvcToolchain,
+  vcbuild: classifyMsvcToolchain,
+  'vstest.console': classifyVstest,
+  vstest: classifyVstest,
   dotnet: classifyDotnet,
   pytest: classifyPytest,
   pip: classifyPip,
@@ -719,6 +730,10 @@ function classifyCargo({ args }: AdapterInput): AdapterOutcome {
     case 'bench':
     case 'run':
     case 'test':
+    case 'fmt':
+    case 'fix':
+    case 'clean':
+    case 'rustc':
       return result({
         subcommand,
         operations: [subcommand === 'test' ? OPERATION.TEST : OPERATION.BUILD],
@@ -726,6 +741,7 @@ function classifyCargo({ args }: AdapterInput): AdapterOutcome {
         requiresNetwork: false,
       })
     case 'install':
+    case 'uninstall':
       return result({ subcommand, operations: [OPERATION.GLOBAL_INSTALL] })
     case 'fetch':
     case 'update':
@@ -733,9 +749,22 @@ function classifyCargo({ args }: AdapterInput): AdapterOutcome {
     case 'add':
       return result({ subcommand, operations: [OPERATION.DEPENDENCY_INSTALL], requiresNetwork: true })
     case 'publish':
+    case 'yank':
+    case 'owner':
       return result({ subcommand, operations: [OPERATION.GIT_REMOTE_WRITE], requiresNetwork: true })
+    case 'search':
+      return result({ subcommand, operations: [OPERATION.GIT_REMOTE_READ], requiresNetwork: true })
+    case 'login':
+    case 'logout':
+      return result({ subcommand, operations: [OPERATION.CREDENTIAL_ACCESS] })
     case 'metadata':
+    case 'tree':
+    case 'pkgid':
+    case 'locate-project':
       return result({ subcommand, operations: [OPERATION.GIT_READ] })
+    case 'version':
+    case 'help':
+      return result({ subcommand, operations: [OPERATION.TOOL_INFO] })
     default:
       return result({ subcommand, operations: [OPERATION.UNKNOWN] })
   }
@@ -828,16 +857,63 @@ function classifyCmake({ args }: AdapterInput): AdapterOutcome {
     return result({ subcommand: 'build', operations: [OPERATION.BUILD], targets: optionValues(args, ['--build']) })
   }
   if (hasFlag(args, ['--install'])) {
-    return result({ subcommand: 'install', operations: [OPERATION.GIT_WRITE], targets: optionValues(args, ['--install']) })
+    return result({
+      subcommand: 'install',
+      operations: [OPERATION.BUILD],
+      targets: [...optionValues(args, ['--install']), ...optionValues(args, ['--prefix'])],
+    })
+  }
+  if (hasFlag(args, ['--preset', '--workflow'])) {
+    return result({ subcommand: 'configure', operations: [OPERATION.BUILD], targets: [] })
   }
   if (hasFlag(args, ['-S', '--source', '-B', '--build-dir']) || hasFlag(args, ['-G'])) {
     const targets = [...optionValues(args, ['-B', '--build-dir'])]
     return result({ subcommand: 'configure', operations: [OPERATION.BUILD], targets })
   }
-  if (hasFlag(args, ['--help', '--version', '-h'])) {
+  if (hasFlag(args, ['--system-information', '--help', '--version', '-h'])) {
     return result({ subcommand: null, operations: [OPERATION.TOOL_INFO] })
   }
   return result({ subcommand: null, operations: [OPERATION.UNKNOWN] })
+}
+
+/** 分析 `ctest`：运行测试；`--build-and-test` 还包含一次构建。 */
+function classifyCtest({ args }: AdapterInput): AdapterOutcome {
+  if (hasFlag(args, ['--build-and-test'])) {
+    return result({ subcommand: 'build-and-test', operations: [OPERATION.BUILD], targets: [] })
+  }
+  return result({
+    subcommand: 'test',
+    operations: [OPERATION.TEST],
+    targets: optionValues(args, ['--test-dir']),
+  })
+}
+
+/** 分析 `cpack`：打包属于构建产物处理。 */
+function classifyCpack({ args }: AdapterInput): AdapterOutcome {
+  return result({ subcommand: 'package', operations: [OPERATION.BUILD], targets: optionValues(args, ['-B', '--config']) })
+}
+
+/** MSVC 风格选项（`/O2`、`/p:...`、`-nologo`）；盘符路径不以斜杠开头。 */
+function isMsvcOption(arg: string): boolean {
+  return /^[/-][A-Za-z?]/.test(arg)
+}
+
+/** 分析 `cl` / `link` / `lib` / `nmake` / `devenv` 等 MSVC 工具链命令。 */
+function classifyMsvcToolchain({ args }: AdapterInput): AdapterOutcome {
+  return result({
+    subcommand: 'build',
+    operations: [OPERATION.BUILD],
+    targets: args.filter((arg) => !isMsvcOption(arg)),
+  })
+}
+
+/** 分析 `vstest.console` / `vstest`：运行测试。 */
+function classifyVstest({ args }: AdapterInput): AdapterOutcome {
+  return result({
+    subcommand: 'test',
+    operations: [OPERATION.TEST],
+    targets: args.filter((arg) => !isMsvcOption(arg)).slice(0, 4),
+  })
 }
 
 /** 分析 `ninja`：总是构建，`-C` 指定构建目录。 */
@@ -845,12 +921,12 @@ function classifyNinja({ args }: AdapterInput): AdapterOutcome {
   return result({ subcommand: 'build', operations: [OPERATION.BUILD], targets: optionValues(args, ['-C']) })
 }
 
-/** 分析 `msbuild`：第一个位置参数是工程或解决方案。 */
+/** 分析 `msbuild`：第一个非选项参数是工程或解决方案。 */
 function classifyMsbuild({ args }: AdapterInput): AdapterOutcome {
   return result({
     subcommand: 'build',
     operations: [OPERATION.BUILD],
-    targets: args.filter((arg) => !isOption(arg)).slice(0, 1),
+    targets: args.filter((arg) => !isOption(arg) && !isMsvcOption(arg)).slice(0, 1),
   })
 }
 

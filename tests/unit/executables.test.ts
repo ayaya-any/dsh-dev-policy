@@ -3,7 +3,7 @@
  */
 
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -45,6 +45,26 @@ test('垫片缺少同级 node.exe 时不可信', () => {
   } finally {
     process.env.PATH = previousPath
     rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+test('默认信任用户级 .cargo/bin 中的原生工具', () => {
+  const profile = mkdtempSync(join(tmpdir(), 'dsh-executable-profile-'))
+  const bin = join(profile, '.cargo', 'bin')
+  const previousPath = process.env.PATH
+  const previousProfile = process.env.USERPROFILE
+  try {
+    mkdirSync(bin, { recursive: true })
+    writeFileSync(join(bin, 'cargo.exe'), '')
+    process.env.USERPROFILE = profile
+    process.env.PATH = bin
+    const identity = resolveExecutableIdentity('cargo', [], WORKSPACE)
+    assert.equal(identity.trusted, true)
+    assert.ok(identity.path !== null && identity.path.toLowerCase().endsWith('cargo.exe'))
+  } finally {
+    process.env.PATH = previousPath
+    process.env.USERPROFILE = previousProfile
+    rmSync(profile, { recursive: true, force: true })
   }
 })
 

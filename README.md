@@ -24,7 +24,7 @@
 | Node | `>=24.9.0`（宿主运行时 24.21.0） |
 | 沙箱 | 默认 `workspace-write`，Windows ACL 后端 |
 | shell 执行器 | `@deepseek-ai/dsh-pwsh-sandbox`（受约束的 PowerShell） |
-| 测试 | 264 个用例（10 个文件：单元 + 集成）在 Node 24.22.3 全部通过，包含真实 Windows Junction。Host 和 Client 严格模式构建通过 |
+| 测试 | 266 个用例（10 个文件：单元 + 集成）在 Node 24.22.3 全部通过，包含真实 Windows Junction。Host 和 Client 严格模式构建通过 |
 | Desktop 实机 | 三个审批按钮、两个设置入口、DeepSeek V4.1 Flash 的批准与拒绝、Provider 故障回落均已验证。见[实机记录](docs/auto-approval-design.md#第四阶段实机验收记录) |
 
 本插件依据的宿主契约记录在 [`docs/research/`](docs/research)：工具链路、shell 执行与沙箱、系统
@@ -347,6 +347,21 @@ tools:
 `windows-dev` 的允许语义，凭据/受保护路径仍然硬拒绝。注册表、证书、环境变量等 Provider 路径
 （`HKLM:`、`Cert:`、`Env:` 等）仍然落到 `unknown`，变量和子表达式仍然是动态命令。若 PATH 中
 真的存在同名原生文件，程序身份按真实文件判定，不会因为名字相同就信任。
+
+### CMake、Cargo 与 MSVC
+
+- `cmake --build`、`cmake -S -B`、`cmake -G`、`cmake --preset`、`cmake --workflow` → `build`；
+  `cmake --install` 归为构建产物安装（`--prefix` 在工作区外会被越界拒绝）；
+- `ctest` → `test`；`cpack` → `build`；
+- `cargo build/check/test/bench/run/doc/clippy/fmt/fix/clean/rustc` → `build` 或 `test`
+  （`fmt/fix/clean` 写工作区）；`cargo tree/metadata/pkgid/locate-project` 只读；
+  `cargo install/uninstall`、`cargo login/logout` 仍然拒绝，`fetch/update/add/publish/yank/search`
+  保留联网/依赖语义；
+- `msbuild`、`cl`、`clang-cl`、`link`、`lib`、`nmake`、`devenv`、`vcbuild` → `build`；
+  `vstest.console` / `vstest` → `test`。MSVC 的 `/p:`、`/Fo` 等选项不会被当成目标；
+- 程序身份：CMake/MSVC 通常位于 `Program Files`，默认可信；`cargo`/`rustc` 的 rustup 代理
+  默认信任 `%USERPROFILE%\.cargo\bin` 与 `%USERPROFILE%\.rustup\toolchains`。用户级安装
+  的其它工具链仍可通过 `tools.trustedRoots` 追加。
 
 ### Node 与包管理器
 

@@ -14,6 +14,22 @@ export interface ExecutableIdentity {
 /** 可信安装目录下、同目录带有可信 node.exe 的包管理器启动垫片。 */
 const PACKAGE_MANAGER_SHIMS: ReadonlySet<string> = new Set(['npm', 'pnpm', 'yarn'])
 
+/** rustup 暴露的工具代理；真实文件是 rustup.exe，命令名与文件名不同。 */
+const RUSTUP_PROXIES: ReadonlySet<string> = new Set([
+  'cargo', 'rustc', 'rustdoc', 'rustup', 'cargo-clippy', 'cargo-fmt', 'clippy-driver',
+  'rust-gdb', 'rust-lldb', 'rls',
+])
+
+/** 默认信任的用户级工具链目录（可由 tools.trustedRoots 追加，但不可删除）。 */
+function defaultToolRoots(): string[] {
+  const profile = process.env.USERPROFILE ?? ''
+  if (profile === '') return []
+  return [
+    path.join(profile, '.cargo', 'bin'),
+    path.join(profile, '.rustup', 'toolchains'),
+  ]
+}
+
 /** 判断路径是否在任一可信根目录内；无法解析的根目录跳过。 */
 function withinRoots(roots: readonly string[], target: string): boolean {
   for (const root of roots) {
@@ -69,7 +85,7 @@ function packageManagerShim(
   return nodeFacts
 }
 
-/** 只自动信任原生程序，以及可信安装目录中的包管理器垫片。 */
+/** 只自动信任原生程序、rustup 代理与可信安装目录中的包管理器垫片。 */
 export function resolveExecutableIdentity(command: string, trustedRoots: readonly string[] = [], workspaceRoot = ''): ExecutableIdentity {
   const unknown: ExecutableIdentity = { command, path: null, trusted: false, fingerprint: null }
   const shape = describePath(command)
@@ -115,16 +131,21 @@ export function resolveExecutableIdentity(command: string, trustedRoots: readonl
     const systemRoots = [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.ProgramW6432,
       ...(process.env.SystemRoot ? [path.join(process.env.SystemRoot, 'System32'), path.join(process.env.SystemRoot, 'SysWOW64')] : [])]
       .filter((root): root is string => typeof root === 'string' && root !== '')
-    const roots = [...trustedRoots, ...systemRoots]
+    const roots = [...trustedRoots, ...systemRoots, ...defaultToolRoots()]
     const shimFacts = packageManagerShim(command, candidate, physical, roots)
     const stats = statSync(physical)
     if (!stats.isFile()) return unknown
     const native = /\.(exe|com)$/i.test(candidate) && /\.(exe|com)$/i.test(physical)
       && normaliseExecutable(command) === normaliseExecutable(physical)
     const nativeTrusted = native && withinRoots(roots, physical)
+    const base = normaliseExecutable(command)
+    const rustupProxy = base !== null
+      && RUSTUP_PROXIES.has(base)
+      && /^rustup\.exe$/i.test(path.basename(physical))
+      && withinRoots(roots, physical)
     // 垫片必须同时命中 trusted root 与同目录 node.exe；packageManagerShim 已经验证。
     const shimTrusted = shimFacts !== null
-    const trusted = !relativePath && (nativeTrusted || shimTrusted)
+    const trusted = !relativePath && (nativeTrusted || rustupProxy || shimTrusted)
     const fingerprint = JSON.stringify([
       physical.toLowerCase(), stats.dev, stats.ino, stats.size, stats.mtimeMs, stats.ctimeMs,
       ...(shimFacts ?? []),

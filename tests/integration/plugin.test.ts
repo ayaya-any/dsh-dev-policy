@@ -761,6 +761,33 @@ test('[regression] dev_exec binds a verified PATH executable to its absolute pat
   }
 })
 
+test('cmake, cargo and MSVC build/test commands are auto-allowed', () => {
+  for (const command of [
+    'cargo build',
+    'cargo test',
+    'cargo fmt',
+    'cargo clean',
+    'cargo tree',
+    'cmake --build build --config Release',
+    'cmake -S . -B build -G Ninja',
+    'cmake --preset default',
+    'cmake --install build --prefix build/install',
+    'ctest --test-dir build --output-on-failure',
+    'msbuild app.sln /p:Configuration=Release',
+    'cl /EHsc main.cpp',
+    'nmake',
+    'link main.obj',
+    'vstest.console tests.dll',
+  ]) {
+    assert.equal(decideCommand(command).decision, 'allow', command)
+  }
+
+  assert.equal(decideCommand('cargo install ripgrep').decision, 'deny')
+  assert.equal(decideCommand('cargo login').decision, 'deny')
+  assert.equal(decideCommand('cargo publish').decision, 'ask')
+  assert.equal(decideCommand('cmake --install build --prefix C:\\outside').decision, 'deny')
+})
+
 test('node test and workspace scripts are allowed, inline evaluation is not', () => {
   for (const command of [
     'node .dsh-work/tmp/check-decisions.mjs',
