@@ -992,7 +992,12 @@ function classifyDotnet({ args }: AdapterInput): AdapterOutcome {
 
 /** 分析 `pytest`：用例里带 `::` 的不是路径，因此不作为目标。 */
 function classifyPytest({ args }: AdapterInput): AdapterOutcome {
-  return result({ subcommand: null, operations: [OPERATION.TEST], targets: args.filter((arg) => !isOption(arg) && !arg.includes('::')) })
+  const targets = positionalValues(args, [
+    '-k', '-m', '--rootdir', '-c', '--config-file', '--color', '--log-level',
+    '--junitxml', '--cov-report', '--cov-config', '--maxfail', '--tb', '--durations',
+    '--ignore', '--import-mode', '--basetemp', '--capture',
+  ]).filter((arg) => !arg.includes('::'))
+  return result({ subcommand: null, operations: [OPERATION.TEST], targets })
 }
 
 /** 分析 `pip` 子命令。 */
@@ -1086,6 +1091,21 @@ function classifyPython({ args, options }: AdapterInput): AdapterOutcome {
   return result({ subcommand: null, operations: [OPERATION.UNKNOWN], targets: args.filter((arg) => !isOption(arg)).slice(0, 1) })
 }
 
+/** 静态检查工具中会接收独立值的选项；这些值不是目标路径。 */
+const LINTER_VALUE_OPTIONS: readonly string[] = [
+  '--config-file', '--config', '-c', '--rcfile', '--project', '--ignore', '--exclude',
+  '--include', '--select', '--extend-select', '--extend-ignore', '--extend-exclude',
+  '--python-version', '--platform', '--cache-dir',
+  '--output-format', '--output', '-o',
+]
+
+/** 格式化工具中会接收独立值的选项；这些值不是目标路径。 */
+const FORMATTER_VALUE_OPTIONS: readonly string[] = [
+  '--config', '--config-file', '-l', '--line-length', '--target-version', '--profile',
+  '--settings-path', '--include', '--exclude', '--extend-exclude', '--style',
+  '--edition', '--emit', '--output', '-o',
+]
+
 /** 分析 Python 格式/静态检查工具。 */
 function classifyPythonTool(program: string, args: string[]): AdapterOutcome {
   const name = program.toLowerCase()
@@ -1095,7 +1115,10 @@ function classifyPythonTool(program: string, args: string[]): AdapterOutcome {
   return result({
     subcommand: name === 'ruff' ? subcommand || 'check' : name,
     operations: [formatting ? OPERATION.BUILD : OPERATION.TEST],
-    targets: args.filter((arg) => !isOption(arg) && !arg.startsWith('-')).slice(0, 16),
+    targets: positionalValues(args, [
+      ...LINTER_VALUE_OPTIONS,
+      ...FORMATTER_VALUE_OPTIONS,
+    ]).slice(0, 16),
   })
 }
 
@@ -1223,13 +1246,12 @@ function classifyGradle({ args }: AdapterInput): AdapterOutcome {
   })
 }
 
-/** 分析独立的格式化/静态检查工具。 */
+/** 分析独立的静态检查工具。 */
 function classifyLinter({ args }: AdapterInput): AdapterOutcome {
-  const positionals = args.filter((arg) => !isOption(arg) && !arg.startsWith('-'))
   return result({
     subcommand: null,
     operations: [OPERATION.TEST],
-    targets: positionals.slice(0, 16),
+    targets: positionalValues(args, LINTER_VALUE_OPTIONS).slice(0, 16),
   })
 }
 
@@ -1238,18 +1260,22 @@ function classifyFormatter({ args }: AdapterInput): AdapterOutcome {
   return result({
     subcommand: 'format',
     operations: [OPERATION.BUILD],
-    targets: args.filter((arg) => !isOption(arg) && !arg.startsWith('-')).slice(0, 16),
+    targets: positionalValues(args, FORMATTER_VALUE_OPTIONS).slice(0, 16),
   })
 }
 
 /** 分析 `ruff`：check 是测试，format/fix 会写文件。 */
 function classifyRuff({ args }: AdapterInput): AdapterOutcome {
-  const subcommand = (args.find((arg) => !isOption(arg)) ?? '').toLowerCase()
+  const positionals = positionalValues(args, [
+    ...LINTER_VALUE_OPTIONS,
+    ...FORMATTER_VALUE_OPTIONS,
+  ])
+  const subcommand = (positionals[0] ?? '').toLowerCase()
   const formatting = subcommand === 'format' || subcommand === 'fix'
   return result({
     subcommand: subcommand || 'check',
     operations: [formatting ? OPERATION.BUILD : OPERATION.TEST],
-    targets: args.filter((arg) => !isOption(arg)).slice(1).slice(0, 16),
+    targets: positionals.slice(1, 17),
   })
 }
 

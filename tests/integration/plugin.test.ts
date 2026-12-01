@@ -801,6 +801,10 @@ test('common Python, Go, Java and lint commands are classified', () => {
   assert.equal(decideCommand('javac -cp "lib/*" -d build Main.java').decision, 'allow')
   assert.equal(decideCommand('cl /I C:\\outside main.cpp').decision, 'allow')
   assert.equal(decideCommand('node check.test.ts').decision, 'allow')
+  assert.equal(decideCommand('mypy --config-file C:\\outside\\mypy.ini .').decision, 'allow')
+  assert.equal(decideCommand('ruff check --config C:\\outside\\ruff.toml .').decision, 'allow')
+  assert.equal(decideCommand('black --config C:\\outside\\pyproject.toml .').decision, 'allow')
+  assert.equal(decideCommand('pytest --rootdir C:\\outside tests').decision, 'allow')
   assert.equal(decideCommand('cl C:\\outside\\main.cpp').decision, 'deny')
 })
 
