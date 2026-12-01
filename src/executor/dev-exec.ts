@@ -18,6 +18,7 @@ import { analyseShellCommand } from '../parser/powershell.js'
 import {
   DECISION,
   SANDBOX_MODE,
+  normaliseExecutable,
   type Analysis,
   type PolicyResult,
   type SandboxMode,
@@ -539,12 +540,15 @@ function clampTimeout(requested: unknown, profileConfig: ProfileConfig, limit: n
 }
 
 /** 可信单命令绑定真实绝对路径，避免执行时再次按 PATH、别名或函数查找程序。 */
-function bindExecutable(command: string, analysis: Analysis): string {
+export function bindExecutable(command: string, analysis: Analysis): string {
   const executable = analysis.executables?.[0]
   if (!analysis.parseOk || analysis.compound || analysis.dynamic || !executable?.trusted || !executable.path) return command
   // PowerShell 包管理器垫片（npm.ps1/npm.cmd）保持原命令，让 shell 按自己的
   // 执行策略和 PATHEXT 解析；绑定脚本路径可能触发执行策略差异。
   if (!/\.(exe|com)$/i.test(executable.path)) return command
+  // rustup 代理（cargo.exe -> rustup.exe）依赖 argv[0] 判断要调用哪个工具，
+  // 不能把真实文件名绑回命令，否则会变成 `rustup.exe build`。
+  if (normaliseExecutable(executable.command) !== normaliseExecutable(executable.path)) return command
   const parsed = analyseShellCommand(command)
   if (parsed.statements.length !== 1) return command
   const quote = (value: string): string => `'${value.replace(/'/g, "''")}'`

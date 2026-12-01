@@ -9,6 +9,8 @@ import { join } from 'node:path'
 import test from 'node:test'
 
 import { resolveExecutableIdentity } from '../../src/security/executables.js'
+import { bindExecutable } from '../../src/executor/dev-exec.js'
+import type { Analysis } from '../../src/core/contracts.js'
 
 const WORKSPACE = process.cwd()
 
@@ -88,6 +90,21 @@ test('默认信任用户级 .cargo/bin 中的原生工具', () => {
     process.env.USERPROFILE = previousProfile
     rmSync(profile, { recursive: true, force: true })
   }
+})
+
+test('绑定程序时保留 rustup 代理的命令名与 argv[0]', () => {
+  const analysis = (command: string, path: string): Analysis => ({
+    parseOk: true,
+    compound: false,
+    dynamic: false,
+    executables: [{ command, path, trusted: true, fingerprint: null }],
+  }) as Analysis
+
+  assert.equal(bindExecutable('cargo build', analysis('cargo', 'C:\\Users\\admin\\.cargo\\bin\\rustup.exe')), 'cargo build')
+  assert.equal(
+    bindExecutable('git status', analysis('git', 'C:\\Program Files\\Git\\cmd\\git.exe')),
+    "& 'C:\\Program Files\\Git\\cmd\\git.exe' 'status'",
+  )
 })
 
 test('原生 node.exe 在可信目录中可信，普通脚本路径仍需人工', () => {
