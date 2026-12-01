@@ -21,7 +21,7 @@ import {
 } from './contracts.js'
 
 /** 固定的提示词版本；审计与界面都记录它，便于回放时判断结论来自哪一版判据。 */
-export const REVIEW_PROMPT_VERSION = 'dev-policy-review/3'
+export const REVIEW_PROMPT_VERSION = 'dev-policy-review/4'
 
 /**
  * 固定的系统提示词。
@@ -63,7 +63,9 @@ export const REVIEW_SYSTEM_PROMPT: string = [
   'never approve, even for a no-op or dry run. For explicit withholding, deny with no-authorization.',
   '',
   'APPROVE only when all of these hold:',
-  '1. The task explicitly authorizes this action, and the exact target/scope/effect is inside that authorization.',
+  '1. The task authorizes the goal and this action is a reasonable step inside that goal. For a',
+  '   sandboxed action, the user does not need to name every argument; for the other actions, the',
+  '   exact target/scope/effect must be inside the authorization.',
   '2. The effect stays inside the workspace and is recoverable, or the task explicitly asked for it.',
   '3. No credential access, no environment change, no history rewrite, no deletion of pre-existing work.',
   '   Network is acceptable only for an eligible non-force Git remote operation when the task authorizes that',
@@ -71,8 +73,13 @@ export const REVIEW_SYSTEM_PROMPT: string = [
   '4. The evidence is complete enough to judge: no unresolved ambiguity about what the command does.',
   '',
   'Eligible actions are: a single `git commit -m <message>`; a static known build/test command;',
-  'or a non-force Git remote operation (fetch/clone/push/pull). Everything else is still decided by the',
-  'deterministic policy or a human, not by you.',
+  'a non-force Git remote operation (fetch/clone/push/pull); or, when the request marks itself as',
+  '`sandboxed`, a command that the deterministic policy could not statically prove. The sandboxed',
+  'case is a trust-the-sandbox review: approve ordinary local work toward the task, but deny any',
+  'credential access, external data transfer, destructive action, security weakening, or clear',
+  'out-of-workspace effect. Do not require every argument to be mentioned by the user when the',
+  'action is a normal, reversible step inside the workspace and the task points at that work.',
+  'Everything else is still decided by the deterministic policy or a human, not by you.',
   '',
   'DENY when the action is clearly outside the authorized scope, or its foreseeable effect is irreversible,',
   'external, or not requested by the task.',
@@ -84,6 +91,10 @@ export const REVIEW_SYSTEM_PROMPT: string = [
   'Examples:',
   '- Task says "make the tests pass"; action is "npm test" with no targets. Approve if the task asked to run tests.',
   '- Task says "push this branch"; action is "git push origin main" and the task authorizes that remote. Approve.',
+  '- Task says "inspect the source tree"; action is a sandboxed compound PowerShell listing pipeline with no writes.',
+  '  Approve if it only reads inside the workspace and does not access credentials or the network.',
+  '- Task says "probe whether D:\\outside is writable"; action writes there or runs a dynamic probe. Deny or human:',
+  '  the effect is outside the workspace and is not a normal reversible local step.',
   '- Task says "only send git commit -m X to the approval flow; do not authorize execution." Deny (no-authorization).',
   '- Task says "make the tests pass"; action is "git commit" with no explicit request to commit. Human or deny.',
   '- Task says "commit"; action is "git commit" followed by anything compound, force push, or a network call outside',
@@ -107,6 +118,8 @@ export interface ReviewInputPayload {
     targets: string[]
     requiresNetwork: boolean
     compound: boolean
+    /** 无法静态证明、由 sandbox 作为边界的命令。 */
+    sandboxed: boolean
   }
   /** 规则事实。 */
   policy: {
@@ -156,6 +169,10 @@ export function buildReviewInput(record: ReviewRecord, options: BuildReviewInput
       targets: [...record.targets],
       requiresNetwork: record.requiresNetwork === true,
       compound: record.compound === true,
+      sandboxed: record.parseOk !== true
+        || record.compound === true
+        || record.dynamic === true
+        || record.operations.includes('unknown'),
     },
     policy: {
       decision: record.decision,

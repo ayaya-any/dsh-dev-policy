@@ -186,22 +186,39 @@ export function evaluateReviewEligibility(input: EligibilityInput): EligibilityV
   if (input.duplicateDenial === true) return verdict(false, 'review-duplicate-denial', enabled)
 
   const analysis = input.analysis
-  if (analysis.parseOk !== true) return verdict(false, 'review-parse-incomplete', enabled)
-  if (analysis.executables?.some((identity) => !identity.trusted)) return verdict(false, 'review-untrusted-executable', enabled)
-  if (analysis.compound === true) return verdict(false, 'review-compound-command', enabled)
-  if (analysis.dynamic === true) return verdict(false, 'review-dynamic-command', enabled)
-  if (analysis.invokesShell === true) return verdict(false, 'review-compound-command', enabled)
-  if (analysis.modifiesEnvironment === true) return verdict(false, 'review-environment-change', enabled)
-
   const operations = analysis.operations ?? []
-  if (operations.length === 0) return verdict(false, 'review-action-not-reviewable', enabled)
+  // 对齐 Codex 的 sandbox 优先模式：无法静态证明的命令可以交给 Reviewer，
+  // 但必须显式在 review.operations 里启用 sandboxed-command。Reviewer 只看到
+  // 脱敏后的请求；真正的执行仍然由宿主 sandbox 约束。
+  const sandboxedCandidate = analysis.parseOk !== true
+    || analysis.compound === true
+    || analysis.dynamic === true
+    || operations.length === 0
+    || operations.includes('unknown')
+  const sandboxed = sandboxedCandidate && view.operations.includes('sandboxed-command')
+
+  if (sandboxed) {
+    if (analysis.invokesShell === true) return verdict(false, 'review-compound-command', enabled)
+    if (analysis.modifiesEnvironment === true) return verdict(false, 'review-environment-change', enabled)
+    if (analysis.requiresNetwork === true) return verdict(false, 'review-network-access', enabled)
+  } else {
+    if (analysis.parseOk !== true) return verdict(false, 'review-parse-incomplete', enabled)
+    if (analysis.executables?.some((identity) => !identity.trusted)) return verdict(false, 'review-untrusted-executable', enabled)
+    if (analysis.compound === true) return verdict(false, 'review-compound-command', enabled)
+    if (analysis.dynamic === true) return verdict(false, 'review-dynamic-command', enabled)
+    if (analysis.invokesShell === true) return verdict(false, 'review-compound-command', enabled)
+    if (analysis.modifiesEnvironment === true) return verdict(false, 'review-environment-change', enabled)
+  }
+
   const executable = (analysis.executable ?? '').toLowerCase()
   const subcommand = (analysis.subcommand ?? '').toLowerCase()
-  const action = REVIEWABLE_ACTIONS.find((entry) =>
-    entry.operation !== undefined
-    && operations.includes(entry.operation)
-    && (entry.executable === '*' || entry.executable === executable)
-    && (entry.subcommands.includes('*') || entry.subcommands.includes(subcommand)))
+  const action = sandboxed
+    ? REVIEWABLE_ACTIONS.find((entry) => entry.kind === 'sandboxed-command')
+    : REVIEWABLE_ACTIONS.find((entry) =>
+      entry.operation !== undefined
+      && operations.includes(entry.operation)
+      && (entry.executable === '*' || entry.executable === executable)
+      && (entry.subcommands.includes('*') || entry.subcommands.includes(subcommand)))
   if (!action) return verdict(false, 'review-action-not-reviewable', enabled)
   if (analysis.requiresNetwork === true && action.allowNetwork !== true) {
     return verdict(false, 'review-network-access', enabled)
@@ -209,31 +226,39 @@ export function evaluateReviewEligibility(input: EligibilityInput): EligibilityV
   if (action.requireTrustedWorkspace === true && input.trustedWorkspace !== true) {
     return verdict(false, 'review-untrusted-workspace', enabled)
   }
-  for (const operation of operations) {
-    if (!view.operations.includes(operation)) return verdict(false, 'review-operation-not-allowed', enabled)
+  if (!sandboxed) {
+    for (const operation of operations) {
+      if (!view.operations.includes(operation)) return verdict(false, 'review-operation-not-allowed', enabled)
+    }
   }
 
-  const parsed = analyseShellCommand(input.command)
-  if (!parsed.parseOk || parsed.statements.length !== 1) {
-    return verdict(false, 'review-parse-incomplete', enabled)
-  }
-  if (action.kind === 'git-commit') {
-    const args = parsed.statements[0]?.args
-    if (args?.length !== 3 || args[0] !== 'commit' || args[1] !== '-m' || args[2].trim() === '') {
-      return verdict(false, 'review-unsupported-commit-form', enabled)
+  if (!sandboxed) {
+    const parsed = analyseShellCommand(input.command)
+    if (!parsed.parseOk || parsed.statements.length !== 1) {
+      return verdict(false, 'review-parse-incomplete', enabled)
     }
-  } else if (parsed.statements[0]?.program === null) {
-    return verdict(false, 'review-parse-incomplete', enabled)
+    if (action.kind === 'git-commit') {
+      const args = parsed.statements[0]?.args
+      if (args?.length !== 3 || args[0] !== 'commit' || args[1] !== '-m' || args[2].trim() === '') {
+        return verdict(false, 'review-unsupported-commit-form', enabled)
+      }
+    } else if (parsed.statements[0]?.program === null) {
+      return verdict(false, 'review-parse-incomplete', enabled)
+    }
   }
 
   if (input.workspaceRoot.trim() === '') return verdict(false, 'review-untrusted-workspace', enabled)
   if (!input.sandboxModes.includes(input.sandboxMode)) return verdict(false, 'review-sandbox-mode', enabled)
   if (input.sandboxMode !== 'workspace-write') return verdict(false, 'review-sandbox-mode', enabled)
-  if (analysis.pathsWithinWorkspace !== true) return verdict(false, 'review-targets-outside-workspace', enabled)
-  const targets = analysis.targets ?? []
-  if (targets.length > REVIEW_MAX_TARGETS) return verdict(false, 'review-too-many-targets', enabled)
-  for (const target of targets) {
-    if (!isWithin(input.workspaceRoot, target)) return verdict(false, 'review-targets-outside-workspace', enabled)
+  // 静态已知动作仍要求目标在工作区内；sandboxed 模式允许 Reviewer 看到
+  // 边界请求，实际执行仍由 sandbox 决定是否放行。
+  if (!sandboxed) {
+    if (analysis.pathsWithinWorkspace !== true) return verdict(false, 'review-targets-outside-workspace', enabled)
+    const targets = analysis.targets ?? []
+    if (targets.length > REVIEW_MAX_TARGETS) return verdict(false, 'review-too-many-targets', enabled)
+    for (const target of targets) {
+      if (!isWithin(input.workspaceRoot, target)) return verdict(false, 'review-targets-outside-workspace', enabled)
+    }
   }
 
   if (typeof input.taskExcerpt !== 'string' || input.taskExcerpt.trim() === '') {

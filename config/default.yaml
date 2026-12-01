@@ -63,7 +63,8 @@ policy:
 # Provider 出错、推理超时或输出不合规，都会回落到原生人工审批，绝不会自动放行。
 #
 # operations 只能从固定可复核动作里选取：git-write（git commit）、build、test、
-# git-remote-write（push/pull）与 git-remote-read（fetch/clone/ls-remote）。
+# git-remote-write（push/pull）、git-remote-read（fetch/clone/ls-remote）与
+# sandboxed-command（无法静态证明的 dev_exec 命令，显式启用才生效）。
 # 写别的值属于配置错误。破坏性 Git 操作、依赖安装、未知或复合命令仍然需要人工确认。
 review:
   enabled: false

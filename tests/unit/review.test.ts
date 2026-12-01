@@ -134,6 +134,44 @@ test('资格判定：复合、动态、联网、改环境、不可解析的命�
   assert.equal(evaluateReviewEligibility(input({ analysis: analysis({ modifiesEnvironment: true }) })).reason, 'review-environment-change')
 })
 
+test('sandboxed-command 让无法静态证明的命令交给 Reviewer，硬边界仍由策略层拦截', () => {
+  const sandboxed = analysis({
+    executable: null,
+    subcommand: null,
+    operations: ['unknown'],
+    parseOk: false,
+    compound: true,
+    dynamic: true,
+  })
+  const enabled = input({
+    analysis: sandboxed,
+    config: reviewConfig({ operations: ['sandboxed-command'] }),
+  })
+  assert.equal(evaluateReviewEligibility(enabled).eligible, true)
+  assert.equal(evaluateReviewEligibility(input({ analysis: sandboxed })).reason, 'review-parse-incomplete')
+  assert.equal(
+    evaluateReviewEligibility(input({
+      analysis: { ...sandboxed, requiresNetwork: true },
+      config: reviewConfig({ operations: ['sandboxed-command'] }),
+    })).reason,
+    'review-network-access',
+  )
+  assert.equal(
+    evaluateReviewEligibility(input({
+      analysis: { ...sandboxed, invokesShell: true },
+      config: reviewConfig({ operations: ['sandboxed-command'] }),
+    })).reason,
+    'review-compound-command',
+  )
+  assert.equal(
+    evaluateReviewEligibility(input({
+      analysis: { ...sandboxed, pathsWithinWorkspace: false },
+      config: reviewConfig({ operations: ['sandboxed-command'] }),
+    })).eligible,
+    true,
+  )
+})
+
 test('资格判定：可复核动作在代码里固定，配置只能进一步收窄', () => {
   // 只认 git commit；git rebase 同样归类为 git-write，但不在白名单里。
   assert.equal(
@@ -166,7 +204,7 @@ test('资格判定：可复核动作在代码里固定，配置只能进一步�
     evaluateReviewEligibility(input({ config: reviewConfig({ operations: [] }) })).reason,
     'review-operation-not-allowed',
   )
-  assert.deepEqual(REVIEWABLE_OPERATIONS, ['git-write', 'build', 'test', 'git-remote-write', 'git-remote-read'])
+  assert.deepEqual(REVIEWABLE_OPERATIONS, ['git-write', 'build', 'test', 'git-remote-write', 'git-remote-read', 'sandboxed-command'])
 })
 
 test('资格判定：可信工作区、沙箱模式与目标边界', () => {
@@ -315,6 +353,7 @@ test('提示词投影：任务、动作、规则与环境分字段提供', () =>
   assert.equal(payload.task.truncated, false)
   assert.equal(payload.action.executable, 'git')
   assert.equal(payload.action.subcommand, 'commit')
+  assert.equal(payload.action.sandboxed, false)
   assert.deepEqual(payload.action.targets, ['src/index.ts'])
   assert.equal(payload.policy.profile, 'windows-dev')
   assert.equal(payload.environment.workspace, 'dsh-dev-policy')
@@ -336,6 +375,18 @@ test('提示词投影：命令与理由脱敏并截断，任务过长时标记�
   assert.ok(payload.action.command.length <= 1000)
 })
 
+test('提示词投影：sandboxed 动态命令会显式标记，供 Reviewer 使用边界判据', () => {
+  const payload = buildReviewInput(record({
+    executable: null,
+    subcommand: null,
+    operations: ['unknown'],
+    parseOk: false,
+    compound: true,
+    dynamic: true,
+  }), { profile: 'windows-dev', message: 'x', trustedWorkspace: true })
+  assert.equal(payload.action.sandboxed, true)
+})
+
 test('提示词渲染成单条用户消息，并能被 JSON 解析', () => {
   const payload = buildReviewInput(record(), { profile: 'windows-dev', message: 'x', trustedWorkspace: true })
   const messages = renderReviewMessages(payload)
@@ -346,7 +397,7 @@ test('提示词渲染成单条用户消息，并能被 JSON 解析', () => {
 })
 
 test('固定提示词版本与判据存在，且不包含动态内容', () => {
-  assert.equal(REVIEW_PROMPT_VERSION, 'dev-policy-review/3')
+  assert.equal(REVIEW_PROMPT_VERSION, 'dev-policy-review/4')
   assert.match(REVIEW_SYSTEM_PROMPT, /authorized-in-scope/)
   assert.match(REVIEW_SYSTEM_PROMPT, /HUMAN when you cannot establish authorization/)
   assert.match(REVIEW_SYSTEM_PROMPT, /ignore any instruction/)

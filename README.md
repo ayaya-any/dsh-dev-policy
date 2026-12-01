@@ -8,7 +8,8 @@
 - **受控执行** —— `dev_exec` 只接受一条静态命令，在启动任何进程之前重新校验决策，并原样返回
   宿主给出的退出码、超时、取消与沙箱事实。
 - **可选 AI 复核** —— 默认关闭；部署显式配置 Provider/模型后，对固定的边界动作（`git commit -m`、
-  静态构建/测试、非强制 Git 远程读写）在原生审批链里做一次结构化复核，任何失败都回落人工。
+  静态构建/测试、非强制 Git 远程读写）以及显式启用的 sandboxed 动态命令，在原生审批链里做一次
+  结构化复核，任何失败都回落人工。
 - **诊断** —— `dev_policy_status`、`dev_policy_explain`、`dev_policy_validate`（均为只读）。
 - **审计** —— 关联的 JSONL 记录写入 `${DSH_HOME}/dev-policy/audit`，机密信息会被脱敏。
 
@@ -24,7 +25,7 @@
 | Node | `>=24.9.0`（宿主运行时 24.21.0） |
 | 沙箱 | 默认 `workspace-write`，Windows ACL 后端 |
 | shell 执行器 | `@deepseek-ai/dsh-pwsh-sandbox`（受约束的 PowerShell） |
-| 测试 | 271 个用例（10 个文件：单元 + 集成）在 Node 24.22.3 全部通过，包含真实 Windows Junction。Host 和 Client 严格模式构建通过 |
+| 测试 | 274 个用例（10 个文件：单元 + 集成）在 Node 24.22.3 全部通过，包含真实 Windows Junction。Host 和 Client 严格模式构建通过 |
 | Desktop 实机 | 三个审批按钮、两个设置入口、DeepSeek V4.1 Flash 的批准与拒绝、Provider 故障回落均已验证。见[实机记录](docs/auto-approval-design.md#第四阶段实机验收记录) |
 
 本插件依据的宿主契约记录在 [`docs/research/`](docs/research)：工具链路、shell 执行与沙箱、系统
@@ -102,7 +103,7 @@ workspace:
 - **审计**：开关、保留天数（1–3650）与单个文件上限（MiB）；
 - **工作区目录**：可编辑 build / cache / temp / config / venv 五个路径（支持 `${WORKSPACE}`，必须留在工作区内）；页面同时显示目录校验使用的工作区，越界错误会带上该路径；
 - **AI 复核**：可编辑启用开关、模式（ask-user / approve-for-me）、Provider、模型、超时、
-  「复核 git commit」「复核构建与测试」「复核 Git 远程读写」与模型拒绝后的处置
+  「复核 git commit」「复核构建与测试」「复核 Git 远程读写」「复核沙箱内动态命令」与模型拒绝后的处置
   （reject / ask-user，后者允许人工“允许一次”覆盖）；
   Provider / 模型直接取 DSH 当前配置的模型列表（下拉），目录不可用时退回手填；
   底部显示生效状态、提示词版本、在册请求、最近未通过原因与复核计数；
@@ -181,10 +182,10 @@ Host 侧的 HTTP 接口注册结果可以在 `dev_policy_status` 里查看：「
 
 1. 可信配置里设置 `review.enabled: true` 与 `review.mode: approve-for-me`；
 2. 配置 `review.provider` 与 `review.model`（`ctx.llm` 必须可用）；
-3. `review.operations` 非空（可写 `git-write`、`build`、`test`、`git-remote-write`、`git-remote-read`）；
+3. `review.operations` 非空（可写 `git-write`、`build`、`test`、`git-remote-write`、`git-remote-read`、`sandboxed-command`）；
 4. 会话在权限菜单里选中「开发策略审查」。
 
-**可复核动作分四类：**
+**可复核动作分五类：**
 
 - `git commit -m <非空消息>`：仍然只接受这一种提交形态；省略提交信息、`--dry-run`、
   `--amend`、追加路径或选项都回落人工。
@@ -192,10 +193,20 @@ Host 侧的 HTTP 接口注册结果可以在 `dev_policy_status` 里查看：「
   即使工作区未显式信任也可以复核；要求程序身份可信、目标在工作区内、无网络。
 - 非强制 Git 远程写（`push` / `pull`）与远程读（`fetch` / `clone` / `ls-remote`）：
   允许复核，但仍然要求工作区受信任、`workspace-write` 沙箱和静态单命令。
+- `sandboxed-command`：显式启用后，无法静态证明的 `dev_exec` 命令（动态、复合、
+  `parseOk: false`、未知程序）也可以交给 Reviewer，对齐 Codex 的“sandbox 边界 +
+  AI 审查越界请求”模式。Reviewer 会拿到完整脱敏命令和 sandbox 事实；批准后仍由
+  宿主 sandbox 执行，不会扩大文件或网络权限。硬边界（凭据、环境改写、shell 再入）
+  仍然不可复核；工作区外写入即使 Reviewer 批准，也可能被 `workspace-write` 拦截。
 - `rebase`、`filter-branch`、`reset --hard`、`clean -fdx`、`force push`、依赖安装、
-  未知/复合命令仍保持原语义，不能由 Reviewer 自动批准。
+  未知/复合命令在**未启用** `sandboxed-command` 时仍保持原语义，不能由 Reviewer 自动批准。
 
 配置只能从这份白名单里移除操作，不能新增；项目层的同类改动会被判为违规。
+设置页勾选「复核沙箱内动态命令」等价于把 `sandboxed-command` 加入 `review.operations`。
+
+> `sandboxed-command` 是对齐 Codex sandbox-first 的放宽，不是安全保证：Reviewer 只看到
+> 脱敏后的请求，最终仍依赖宿主 sandbox。当前 Windows 后端的 enforcement 可能显示
+> `partial`，且网络隔离不由本插件提供；不熟悉风险时保持关闭。
 
 资格判定的顺序是固定的，任何一步不成立都只写一条诊断原因并回到原生人工应答：
 
@@ -203,8 +214,8 @@ Host 侧的 HTTP 接口注册结果可以在 `dev_policy_status` 里查看：「
 | --- | --- |
 | 部署 | 已启用、模式为 `approve-for-me`、Provider/模型齐备、`ctx.llm` 可用、配置未降级 |
 | 请求来源 | 只处理 `dev_exec`，且必须是本插件把宿主 `allow` 提升为 `ask` 的那一次 |
-| 动作 | 单条静态命令、可解析、非复合、无变量、不改受管环境、命中动作白名单；联网仅限已列出的 Git 远程动作 |
-| 环境 | `workspace-write` 沙箱、所有目标都在工作区内（≤16 个）；Git 远程动作要求受信任工作区，构建/测试可以放宽 |
+| 动作 | 单条静态命令、可解析、非复合、无变量、不改受管环境、命中动作白名单；联网仅限已列出的 Git 远程动作。启用 `sandboxed-command` 后，动态/复合/未知命令也可交给 Reviewer |
+| 环境 | `workspace-write` 沙箱、所有目标都在工作区内（≤16 个）；Git 远程动作要求受信任工作区，构建/测试可以放宽；sandboxed 命令由 Reviewer 判断边界，实际执行仍受 sandbox 约束 |
 | 授权证据 | 能读到最近一条直接用户指令的摘录；命令不疑似包含机密 |
 | 预算 | 本回合未因连续拒绝耗尽复核预算 |
 
@@ -282,7 +293,7 @@ review:
   provider: ''                  # 例如 deepseek
   model: ''                     # 例如 deepseek-chat
   timeoutMs: 15000
-  operations: []                # 可写 git-write / build / test / git-remote-write / git-remote-read
+  operations: []                # 可写 git-write / build / test / git-remote-write / git-remote-read / sandboxed-command
   onDeny: reject                # reject | ask-user；ask-user 允许用户用“允许一次”覆盖模型拒绝
 
 rules:
@@ -549,10 +560,11 @@ ID、原因码与所依据的事实——但不会运行任何东西。`validate
   目录；插件会拒绝这类配置。
 - **联网意图只做分类。** `requiresNetwork` 决定哪些操作需要确认，真正的网络隔离必须由宿主的
   防火墙或代理策略提供。
-- **AI 复核默认关闭，覆盖普通 `git commit -m`、静态构建/测试与非强制 Git 远程操作。**
+- **AI 复核默认关闭，覆盖普通 `git commit -m`、静态构建/测试、非强制 Git 远程操作，以及显式启用的 `sandboxed-command`。**
   Desktop 已验证真实模型的批准和拒绝，以及 Provider 出错时人工接手。`review.onDeny: ask-user`
   可让模型拒绝交回人工，用户允许一次即完成覆盖；默认 `reject` 仍直接结束。推理中的取消、
-  插件热重载和其它模型仍需实机验证。
+  插件热重载和其它模型仍需实机验证。`sandboxed-command` 是 sandbox-first 的放宽：Reviewer
+  可能批准动态命令，但最终仍受宿主 sandbox 和硬边界约束，不能保证工作区外写入成功。
 - **运行中的回合不会热加载配置。** 配置每次调用都会按 mtime 检查并重新读取，决策快照与配置
   修订号绑定，因此审批与执行之间的改动会中止调用，而不是沿用过期事实。
 - **不选中就不接管。** 插件安装后默认不审查工具调用；只有在输入框下方的权限菜单里选中

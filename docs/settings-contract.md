@@ -63,7 +63,7 @@ const ROUTE = mountPrefix() + '/dsh-dev-policy-7342'
     "timeoutMs": 15000,
     "operations": [],
     "reviewableActions": ["git commit"],
-    "promptVersion": "dev-policy-review/3",
+    "promptVersion": "dev-policy-review/4",
     "pending": 0,
     "lastSkip": null,
     "stats": {
@@ -176,7 +176,7 @@ Host 行为：
    - `paths` 必须包含五个键，每个都是非空字符串，且解析后位于当前工作区之内；
    - `reviewMode` ∈ `ask-user|approve-for-me`；`reviewProvider` / `reviewModel` 为最长 120 字符的字符串；
      `reviewTimeoutMs` 是 1000–120000 的整数；`reviewOperations` 是
-     `git-write` / `build` / `test` / `git-remote-write` / `git-remote-read` 的子集；
+     `git-write` / `build` / `test` / `git-remote-write` / `git-remote-read` / `sandboxed-command` 的子集；
    - 跨字段：`reviewEnabled=true` 且 `reviewMode=approve-for-me` 时，Provider、模型与至少一个
      可复核操作都不能为空。
 2. `writable === false`（没有 `configEditor` 或 `ctx.fiber.entry` 缺失）→ `409 { "ok": false, "error": "当前部署无法保存设置…" }`。
@@ -241,7 +241,7 @@ Host 行为：
     "reasonCode": "authorized-in-scope",
     "reason": "任务明确要求提交",
     "model": "deepseek:deepseek-chat",
-    "promptVersion": "dev-policy-review/3",
+    "promptVersion": "dev-policy-review/4",
     "durationMs": 850,
     "at": "2026-11-27T08:00:00.000Z"
   },
@@ -271,7 +271,7 @@ Host 行为：
   2. 状态卡：是否接管（`policyActive`）、生效预设、规则条数、审计目录；被覆盖字段与只读原因。
   3. 运行信息卡（只读）：`layers` 配置分层与 `errors` 配置诊断。
   4. AI 复核卡（可编辑）：启用开关、模式（ask-user/approve-for-me）、Provider、模型、超时（1–120 秒）、
-     可复核操作（「复核 git commit」「复核构建与测试」「复核 Git 远程读写」）；Provider / 模型优先使用 `/models` 返回的 DSH 模型目录
+     可复核操作（「复核 git commit」「复核构建与测试」「复核 Git 远程读写」「复核沙箱内动态命令」）；Provider / 模型优先使用 `/models` 返回的 DSH 模型目录
      渲染下拉，当前值不在目录中时仍保留为选项；`/models` 不可用时退回文本框。底部以只读小字显示生效状态、
      提示词版本、在册请求、最近未通过原因与复核计数。
   5. 工作区目录卡（可编辑）：`pathTemplates` 回填 build/cache/temp/config/venv 五个路径；
@@ -301,4 +301,4 @@ Host 行为：
 | 预设全集 | `windows-dev` / `windows-strict` / `windows-build` |
 | shellTools 取值 | `ask` / `restrict` |
 | 复核模式 | `ask-user` / `approve-for-me` |
-| 复核提示词版本 | `dev-policy-review/3` |
+| 复核提示词版本 | `dev-policy-review/4` |

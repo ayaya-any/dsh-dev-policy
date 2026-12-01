@@ -74,6 +74,7 @@ interface DevPolicyDraft {
   reviewGitCommit: boolean
   reviewBuildTest: boolean
   reviewRemote: boolean
+  reviewSandboxed: boolean
   reviewOnDeny: boolean
 }
 
@@ -358,6 +359,8 @@ window.__ModuleLoader__.load({
         reviewBuildTestHint: '允许 Reviewer 审核静态的已知构建/测试命令（即使工作区未显式信任）。',
         reviewRemote: '复核 Git 远程读写（fetch/clone/push/pull）',
         reviewRemoteHint: '允许 Reviewer 审核非强制的 Git 联网读写；force push 等破坏性操作仍直接拒绝。',
+        reviewSandboxed: '复核沙箱内动态命令',
+        reviewSandboxedHint: '将无法静态证明的 dev_exec 命令交给 Reviewer；仍受 sandbox、凭据和硬边界约束。',
         reviewOnDeny: '模型拒绝后交回人工审批（允许一次覆盖）',
         reviewOnDenyHint: '开启后模型拒绝会转回原生审批，用户可以“允许一次”覆盖；默认关闭，模型拒绝直接结束。',
         protectedPathsLimit: '受保护路径最多 200 项。',
@@ -548,6 +551,8 @@ window.__ModuleLoader__.load({
         reviewBuildTestHint: 'Allow the reviewer to assess static build/test commands, even in an untrusted workspace.',
         reviewRemote: 'Review Git remote operations (fetch/clone/push/pull)',
         reviewRemoteHint: 'Allow the reviewer to assess non-force Git network operations; destructive force pushes stay denied.',
+        reviewSandboxed: 'Review sandboxed dynamic commands',
+        reviewSandboxedHint: 'Send dev_exec commands that cannot be statically proven to the reviewer; sandbox and hard boundaries still apply.',
         reviewOnDeny: 'Hand model denials back to human approval (allow once to override)',
         reviewOnDenyHint: 'When enabled, a model denial returns to native approval and the user can allow once; defaults to off.',
         protectedPathsLimit: 'At most 200 protected paths.',
@@ -818,6 +823,7 @@ window.__ModuleLoader__.load({
         reviewGitCommit: operations.includes('git-write'),
         reviewBuildTest: operations.includes('build') || operations.includes('test'),
         reviewRemote: operations.includes('git-remote-write') || operations.includes('git-remote-read'),
+        reviewSandboxed: operations.includes('sandboxed-command'),
         reviewOnDeny: review.onDeny === 'ask-user',
       }
     }
@@ -1705,6 +1711,10 @@ window.__ModuleLoader__.load({
         updateDraft({ reviewRemote: draft.reviewRemote !== true })
       }
 
+      const toggleReviewSandboxed = function (): void {
+        updateDraft({ reviewSandboxed: draft.reviewSandboxed !== true })
+      }
+
       const toggleReviewOnDeny = function (): void {
         updateDraft({ reviewOnDeny: draft.reviewOnDeny !== true })
       }
@@ -1762,7 +1772,8 @@ window.__ModuleLoader__.load({
             setSaveError(tr('reviewNeedsRoute'))
             return
           }
-          if (draft.reviewGitCommit !== true && draft.reviewBuildTest !== true && draft.reviewRemote !== true) {
+          if (draft.reviewGitCommit !== true && draft.reviewBuildTest !== true
+              && draft.reviewRemote !== true && draft.reviewSandboxed !== true) {
             setSaved(false)
             setSaveError(tr('reviewNeedsOperation'))
             return
@@ -1806,6 +1817,7 @@ window.__ModuleLoader__.load({
             ...(draft.reviewGitCommit === true ? ['git-write'] : []),
             ...(draft.reviewBuildTest === true ? ['build', 'test'] : []),
             ...(draft.reviewRemote === true ? ['git-remote-write', 'git-remote-read'] : []),
+            ...(draft.reviewSandboxed === true ? ['sandboxed-command'] : []),
           ],
           reviewOnDeny: draft.reviewOnDeny === true ? 'ask-user' : 'reject',
         }
@@ -2092,6 +2104,9 @@ window.__ModuleLoader__.load({
         fieldBlock('reviewRemote', tr('reviewRemote'),
           switchControl(draft.reviewRemote === true, toggleReviewRemote, tr('reviewRemote'), draftDisabled),
           tr('reviewRemoteHint'), tr('reviewRemoteHint')),
+        fieldBlock('reviewSandboxed', tr('reviewSandboxed'),
+          switchControl(draft.reviewSandboxed === true, toggleReviewSandboxed, tr('reviewSandboxed'), draftDisabled),
+          tr('reviewSandboxedHint'), tr('reviewSandboxedHint')),
         fieldBlock('reviewOnDeny', tr('reviewOnDeny'),
           switchControl(draft.reviewOnDeny === true, toggleReviewOnDeny, tr('reviewOnDeny'), draftDisabled),
           tr('reviewOnDenyHint'), tr('reviewOnDenyHint')),

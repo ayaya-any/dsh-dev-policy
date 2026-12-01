@@ -93,8 +93,9 @@ export type ReviewOnDeny = (typeof REVIEW_ON_DENY_MODES)[number]
  * 可复核动作的白名单。
  *
  * `review.operations` 只能在这个集合之内进一步收窄；代码不会因为配置写了某个操作就
- * 放开它。首批包含普通 `git commit`、已知构建/测试命令，以及非强制的 Git 联网读/写
- * （fetch/clone/push/pull）。破坏性 Git 操作、依赖安装、未知/复合命令仍保持原语义。
+ * 放开它。包含普通 `git commit`、已知构建/测试命令、非强制的 Git 联网读/写
+ * （fetch/clone/push/pull），以及显式启用的 sandboxed 动态命令。破坏性 Git 操作、
+ * 依赖安装和未启用 sandboxed-command 时的未知/复合命令仍保持原语义。
  */
 export interface ReviewableAction {
   /** 分类器给出的操作。 */
@@ -108,7 +109,7 @@ export interface ReviewableAction {
   /** 是否要求工作区是受信任根目录（构建/测试不要求）。 */
   requireTrustedWorkspace: boolean
   /** 额外命令形态校验。 */
-  kind: 'git-commit' | 'static-command'
+  kind: 'git-commit' | 'static-command' | 'sandboxed-command'
 }
 
 export const REVIEWABLE_ACTIONS: ReadonlyArray<ReviewableAction> = Object.freeze([
@@ -151,6 +152,14 @@ export const REVIEWABLE_ACTIONS: ReadonlyArray<ReviewableAction> = Object.freeze
     allowNetwork: true,
     requireTrustedWorkspace: true,
     kind: 'static-command' as const,
+  }),
+  Object.freeze({
+    operation: 'sandboxed-command',
+    executable: '*',
+    subcommands: Object.freeze(['*']),
+    allowNetwork: false,
+    requireTrustedWorkspace: true,
+    kind: 'sandboxed-command' as const,
   }),
 ])
 

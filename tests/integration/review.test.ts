@@ -423,6 +423,22 @@ test('模型批准 → allowed-once，只推理一次，并投影到审批上下
   assert.equal(JSON.stringify(context.aiReview).includes('fix review'), false)
 })
 
+test('sandboxed-command 允许动态命令进入 Reviewer 并单次批准', async () => {
+  const host = createFakeHost({ review: { operations: ['sandboxed-command'] } })
+  plugin.apply(host.ctx, rowConfig({ review: { operations: ['sandboxed-command'] } }))
+  const agent = agentStub()
+  const exec = execStub('c-sandboxed', `$x='ok'; Write-Output $x`, agent)
+
+  assert.equal((await gate(host, exec)).kind, 'ask')
+  const result = await approve(host, exec)
+  assert.equal(result.outcome, 'allowed-once')
+  assert.equal(result.nextCalls, 0)
+  assert.equal(host.llmCalls.length, 1)
+  const payload = JSON.parse(host.llmCalls[0].messages[0].content[0].text)
+  assert.equal(payload.action.sandboxed, true)
+  assert.equal(payload.action.compound, true)
+})
+
 test('模型拒绝 → rejected，并复用同一等价操作的拒绝结论', async () => {
   const host = createFakeHost({
     llmText: '{"decision":"deny","reasonCode":"no-authorization","reason":"任务没有要求提交"}',
@@ -744,6 +760,7 @@ test('dev_policy_status 与设置状态都报告 AI 复核配置与计数', asyn
     'test（任意程序）',
     'git push/pull',
     'git fetch/clone/ls-remote',
+    'sandboxed-command（任意程序）',
   ])
   assert.equal(state.review.stats.reviews, 1)
   assert.equal(state.review.stats.denied, 1)
