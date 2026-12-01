@@ -543,6 +543,9 @@ function clampTimeout(requested: unknown, profileConfig: ProfileConfig, limit: n
 export function bindExecutable(command: string, analysis: Analysis): string {
   const executable = analysis.executables?.[0]
   if (!analysis.parseOk || analysis.compound || analysis.dynamic || !executable?.trusted || !executable.path) return command
+  // 调用运算符已经显式写出程序路径；解析器把程序名藏在第一个参数里，不能再把
+  // 绝对路径追加一次。
+  if (/^\s*&/.test(command)) return command
   // PowerShell 包管理器垫片（npm.ps1/npm.cmd）保持原命令，让 shell 按自己的
   // 执行策略和 PATHEXT 解析；绑定脚本路径可能触发执行策略差异。
   if (!/\.(exe|com)$/i.test(executable.path)) return command

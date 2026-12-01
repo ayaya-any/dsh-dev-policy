@@ -24,7 +24,7 @@
 | Node | `>=24.9.0`（宿主运行时 24.21.0） |
 | 沙箱 | 默认 `workspace-write`，Windows ACL 后端 |
 | shell 执行器 | `@deepseek-ai/dsh-pwsh-sandbox`（受约束的 PowerShell） |
-| 测试 | 270 个用例（10 个文件：单元 + 集成）在 Node 24.22.3 全部通过，包含真实 Windows Junction。Host 和 Client 严格模式构建通过 |
+| 测试 | 271 个用例（10 个文件：单元 + 集成）在 Node 24.22.3 全部通过，包含真实 Windows Junction。Host 和 Client 严格模式构建通过 |
 | Desktop 实机 | 三个审批按钮、两个设置入口、DeepSeek V4.1 Flash 的批准与拒绝、Provider 故障回落均已验证。见[实机记录](docs/auto-approval-design.md#第四阶段实机验收记录) |
 
 本插件依据的宿主契约记录在 [`docs/research/`](docs/research)：工具链路、shell 执行与沙箱、系统
@@ -328,6 +328,10 @@ tools:
 启动器处理，指纹同时覆盖垫片与 `node.exe`。
 链接后的真实路径必须仍在可信目录内。`--version` / `--help` 不豁免身份校验。
 
+`& 'C:\Program Files\...\cmake.exe' --build ...` 这类**字面绝对原生程序**的调用运算符会在
+分析时还原为普通命令，继续按程序身份、操作和目标判断；相对路径、变量拼接、脚本或
+`.ps1` 目标仍按调用运算符的保守路径处理。
+
 `dev_exec` 的可信单命令执行时会绑定真实程序的绝对路径；包括原始 shell 和持久终端在内的
 受管执行入口会记录程序真实路径和文件元数据，执行前重新校验。相对路径即使省略扩展名也会
 记录身份，但仍需人工确认。程序文件或 PATH 解析发生变化则中止调用。复合、动态或解析不完整的输入
@@ -352,7 +356,8 @@ tools:
 `Get-Location` / `gl` / `pwd`、`Where-Object` / `?` 的简化语法或只读谓词、
 `Sort-Object`、`Measure-Object`、`Group-Object`、`Format-Table` / `Format-List` /
 `Format-Wide`、`Out-String`、`Get-Command`、`Get-Help`、`Get-Member`、`Get-Process`、
-`Get-Service`、`Get-Date`、`Split-Path`、`Join-Path`、`Convert-Path`，以及窄范围的
+`Get-Service`、`Get-Date`、`Split-Path`、`Join-Path`、`Convert-Path`、`Write-Host`、
+`Out-Host`、`Compare-Object`、`Get-Unique`、`Get-FileHash`，以及窄范围的
 `ForEach-Object`：脚本块只能访问 `$_` 的只读属性或调用 `Replace`/`Trim`/`ToLower`
 等只读字符串方法，并允许其中出现 `Get-Location`。`Remove-Item`、`$_.Delete()`、
 管道内再调用其它命令、外部变量和赋值都会退回人工确认。

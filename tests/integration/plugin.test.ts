@@ -859,6 +859,9 @@ test('read-only PowerShell pipelines are auto-allowed, mutating ForEach blocks a
     String.raw`Join-Path src core`,
     `Get-Process`,
     `Get-Date`,
+    `Write-Host '---'`,
+    `Get-FileHash src\\file.cpp -Algorithm SHA256`,
+    `Compare-Object 'a','b'`,
   ]) {
     assert.equal(decideCommand(readOnly).decision, 'allow', readOnly)
   }
@@ -867,6 +870,17 @@ test('read-only PowerShell pipelines are auto-allowed, mutating ForEach blocks a
   assert.equal(decideCommand(String.raw`Get-ChildItem src | Where-Object { $_.FullName -and (Get-ChildItem src) }`).decision, 'ask')
   assert.equal(decideCommand(String.raw`Get-ChildItem src | Sort-Object { $_.Name }`).decision, 'ask')
   assert.equal(decideCommand(String.raw`Get-Process | Stop-Process`).decision, 'ask')
+})
+
+test('literal call operators to absolute native tools are analysed normally', () => {
+  const command = String.raw`& 'C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe' --build build --config Release --target test_profile_store NyanQ --parallel 8`
+  const analysis = analyseExecCommand(command, { workspaceRoot: WORKSPACE })
+  assert.equal(analysis.parseOk, true)
+  assert.equal(analysis.dynamic, false)
+  assert.equal(analysis.compound, false)
+  assert.equal(analysis.executable, 'cmake')
+  assert.equal(decideCommand(command).decision, 'allow')
+  assert.equal(decideCommand(String.raw`& 'cmake.exe' --build build`).decision, 'ask')
 })
 
 test('node test and workspace scripts are allowed, inline evaluation is not', () => {

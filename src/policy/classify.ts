@@ -20,7 +20,7 @@ import {
   type ToolKind,
 } from '../core/contracts.js'
 import { analyseShellCommand } from '../parser/powershell.js'
-import { isWithin, physicalPathSync, resolveTarget } from '../security/paths.js'
+import { describePath, isWithin, physicalPathSync, resolveTarget } from '../security/paths.js'
 import { resolveExecutableIdentity } from '../security/executables.js'
 
 /** 会执行编译器或构建系统的程序；包装器适配器用它来决定内部的分类。 */
@@ -191,6 +191,45 @@ function withDefaultHelpers(options: ScopedOptions): ScopedOptions {
 }
 
 /**
+ * 把 `& 'C:\...\cmake.exe' ...` 这种静态调用运算符还原成普通命令。
+ *
+ * 只有同时满足以下条件才还原：运算符是 `&`、目标是无变量/插值的绝对
+ * `.exe/.com` 路径、其余参数也没有变量或子表达式。其它调用运算符保持原样。
+ */
+function normalizeLiteralCallOperators(parsed: ParsedShell): ParsedShell {
+  const statements = parsed.statements ?? []
+  let normalized = 0
+  let unresolved = 0
+  const normalizedStatements = statements.map((statement) => {
+    if (statement.program !== null) return statement
+    const raw = statement.raw.trimStart()
+    const target = statement.args[0] ?? ''
+    const absolute = describePath(target).absolute
+    const native = /\.(exe|com)$/i.test(target)
+    const literal = target !== '' && !/[$`(){};|&<>]/.test(target)
+      && statement.args.slice(1).every((arg) => !/[$`(){};|&<>]/.test(arg))
+    if (raw.startsWith('&') && absolute && native && literal) {
+      normalized += 1
+      return { ...statement, program: target, args: statement.args.slice(1) }
+    }
+    if (statement.program === null && raw.startsWith('&')) unresolved += 1
+    return statement
+  })
+  if (normalized === 0 || unresolved > 0) return parsed
+
+  const residualErrors = (parsed.parseErrors ?? []).filter((code) => code !== 'call-operator')
+  const dynamicCodes = new Set(['variable', 'parenthesis', 'expression', 'script-block', 'subexpression'])
+  return {
+    ...parsed,
+    statements: normalizedStatements,
+    parseOk: residualErrors.length === 0 ? true : parsed.parseOk !== false,
+    parseErrors: residualErrors,
+    dynamic: parsed.dynamic === true && residualErrors.some((code) => dynamicCodes.has(String(code))),
+    warnings: (parsed.warnings ?? []).filter((warning) => !warning.includes('调用运算符')),
+  }
+}
+
+/**
  * 分析一条 `dev_exec`（或原始 shell）命令字符串。
  *
  * @param command 待分析的命令文本
@@ -198,9 +237,10 @@ function withDefaultHelpers(options: ScopedOptions): ScopedOptions {
  */
 export function analyseExecCommand(command: string, options: AnalyseOptions): Analysis {
   const settings = withDefaultHelpers(options)
-  const parsed: ParsedShell = typeof command === 'string'
+  const rawParsed: ParsedShell = typeof command === 'string'
     ? analyseShellCommand(command)
     : { parseOk: false, compound: false, dynamic: false, statements: [], parseErrors: ['not-a-string'], warnings: [], modifiesEnvironment: false, invokesShell: false }
+  const parsed = normalizeLiteralCallOperators(rawParsed)
 
   const units: Unit[] = []
   for (const statement of parsed.statements ?? []) {
@@ -349,6 +389,7 @@ const POWERSHELL_READ_PROGRAMS: ReadonlySet<string> = new Set([
   'get-content', 'gc', 'cat', 'type',
   'get-item', 'gi',
   'get-itemproperty', 'gp',
+  'get-filehash',
   'test-path',
   'resolve-path',
 ])
@@ -368,7 +409,8 @@ const POWERSHELL_PIPELINE_PROGRAMS: ReadonlySet<string> = new Set([
   'format-wide', 'out-string', 'ost', 'get-command', 'gcm', 'get-help', 'help', 'man',
   'get-member', 'gm', 'get-process', 'gps', 'get-service', 'gsv', 'get-date', 'date',
   'split-path', 'join-path', 'convert-path', 'get-host', 'get-culture',
-  'get-uiculture', 'get-timezone',
+  'get-uiculture', 'get-timezone', 'write-host', 'out-host', 'compare-object',
+  'compare', 'diff', 'get-unique',
 ])
 
 /** `Where-Object` 允许出现的比较/逻辑运算符。 */
@@ -708,6 +750,7 @@ const ADAPTER_TABLE: Record<string, AdapterFn> = {
   gi: classifyPowerShell,
   'get-itemproperty': classifyPowerShell,
   gp: classifyPowerShell,
+  'get-filehash': classifyPowerShell,
   'test-path': classifyPowerShell,
   'resolve-path': classifyPowerShell,
   'select-string': classifyPowerShell,
@@ -761,6 +804,12 @@ const ADAPTER_TABLE: Record<string, AdapterFn> = {
   'get-culture': classifyPipelineInfo,
   'get-uiculture': classifyPipelineInfo,
   'get-timezone': classifyPipelineInfo,
+  'write-host': classifyPipelineInfo,
+  'out-host': classifyPipelineInfo,
+  'compare-object': classifyPipelineInfo,
+  compare: classifyPipelineInfo,
+  diff: classifyPipelineInfo,
+  'get-unique': classifyPipelineInfo,
 }
 
 /** 冻结后的适配器表，运行期依然是普通对象。 */
