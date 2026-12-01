@@ -108,6 +108,8 @@ export interface Analysis {
   compound: boolean
   /** 含变量、子表达式或非字面量参数时为 `true`。 */
   dynamic: boolean
+  /** 只读 PowerShell 表达式/管道的保守白名单命中了整条命令。 */
+  safeReadOnly?: boolean
   /** 预计会使用网络时为 `true`。 */
   requiresNetwork: boolean
   /** 调用会写入受管环境变量时为 `true`。 */
@@ -240,6 +242,7 @@ export const REASON = Object.freeze({
   // 预设层。
   PRESET_ALLOW: 'preset-allow',
   COMPOUND_ALLOW: 'compound-allow',
+  READ_ONLY_ALLOW: 'read-only-allow',
   PRESET_DENY: 'preset-deny',
   PRESET_DEFAULT: 'preset-default',
   CONFIG_DEGRADED: 'config-degraded',

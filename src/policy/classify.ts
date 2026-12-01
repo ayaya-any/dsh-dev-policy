@@ -224,12 +224,11 @@ export function analyseExecCommand(command: string, options: AnalyseOptions): An
     executable: units[0]?.executable ?? null,
     subcommand: units[0]?.subcommand ?? null,
   })
-  return { ...analysis, executables: parsed.statements.map((statement) => {
+  return { ...analysis, safeReadOnly: isSafeReadOnlyPowerShell(parsed), executables: parsed.statements.map((statement) => {
     const identity = resolveExecutableIdentity(statement.program ?? '', options.trustedToolRoots, options.workspaceRoot)
     // 宿主 shell 使用 -NoProfile -NonInteractive；单个静态内置命令没有被函数或
     // 别名覆盖的入口。若 PATH 中真的存在同名原生文件，保留真实身份判定。
     if (identity.path === null
-        && parsed.dynamic !== true
         && parsed.invokesShell !== true
         && isPowerShellBuiltInProgram(statement.program)) {
       return { ...identity, trusted: true }
@@ -360,11 +359,144 @@ const POWERSHELL_SEARCH_PROGRAMS: ReadonlySet<string> = new Set([
   'get-childitem', 'gci', 'ls', 'dir',
 ])
 
+/** 只读管道聚合/输出命令；它们只操作内存中的对象。 */
+const POWERSHELL_PIPELINE_PROGRAMS: ReadonlySet<string> = new Set([
+  'select-object', 'select', 'write-output', 'write', 'echo',
+  'get-location', 'gl', 'pwd', 'foreach-object', '%',
+  'where-object', '?', 'sort-object', 'sort', 'measure-object', 'measure',
+  'group-object', 'group', 'format-table', 'ft', 'format-list', 'fl',
+  'format-wide', 'out-string', 'ost', 'get-command', 'gcm', 'get-help', 'help', 'man',
+  'get-member', 'gm', 'get-process', 'gps', 'get-service', 'gsv', 'get-date', 'date',
+  'split-path', 'join-path', 'convert-path', 'get-host', 'get-culture',
+  'get-uiculture', 'get-timezone',
+])
+
+/** `Where-Object` 允许出现的比较/逻辑运算符。 */
+const SAFE_WHERE_OPERATORS: ReadonlySet<string> = new Set([
+  '-eq', '-ne', '-like', '-notlike', '-match', '-notmatch', '-gt', '-ge', '-lt', '-le',
+  '-contains', '-notcontains', '-in', '-notin', '-and', '-or', '-not', '!',
+])
+
+/** `Where-Object` 表达式中允许出现的只读命令。 */
+const SAFE_WHERE_COMMANDS: ReadonlySet<string> = new Set(['get-date', 'get-location'])
+
+/** 允许出现在 Where-Object 表达式里的只读日期方法。 */
+const SAFE_WHERE_DATE_METHODS: ReadonlySet<string> = new Set([
+  'adddays', 'addhours', 'addminutes', 'addmonths', 'addyears',
+])
+
+/** 只读表达式中的允许属性；用于 `ForEach-Object` 的窄白名单。 */
+const SAFE_FOREACH_PROPERTIES: ReadonlySet<string> = new Set([
+  'fullname', 'name', 'basename', 'extension', 'directory', 'directoryname', 'path',
+  'psiscontainer', 'length', 'lastwritetime', 'creationtime', 'mode', 'attributes',
+])
+
+/** 只读表达式中的允许方法；刻意排除 Delete/MoveTo/Open 等会改文件的方法。 */
+const SAFE_FOREACH_METHODS: ReadonlySet<string> = new Set([
+  'replace', 'trim', 'trimstart', 'trimend', 'tolower', 'toupper', 'substring',
+  'split', 'join', 'tostring', 'padleft', 'padright',
+])
+
+/** 只读 `ForEach-Object` 表达式里允许出现的命令。 */
+const SAFE_FOREACH_COMMANDS: ReadonlySet<string> = new Set(['get-location'])
+
 /** 判断程序名是否是受支持的 PowerShell 只读内置命令或别名。 */
 export function isPowerShellBuiltInProgram(program: string | null | undefined): boolean {
   if (typeof program !== 'string') return false
   const name = program.trim().toLowerCase()
-  return POWERSHELL_READ_PROGRAMS.has(name) || POWERSHELL_SEARCH_PROGRAMS.has(name)
+  return POWERSHELL_READ_PROGRAMS.has(name)
+    || POWERSHELL_SEARCH_PROGRAMS.has(name)
+    || POWERSHELL_PIPELINE_PROGRAMS.has(name)
+}
+
+/** `$_` 成员链只允许只读属性和字符串/日期方法。 */
+function isSafeMemberChain(value: string, extraMethods: ReadonlySet<string> = new Set()): boolean {
+  if (!/^\$_(?:\.|$)/i.test(value)) return false
+  for (const match of value.matchAll(/\.([A-Za-z][A-Za-z0-9_]*)/g)) {
+    const member = match[1].toLowerCase()
+    if (!SAFE_FOREACH_PROPERTIES.has(member)
+        && !SAFE_FOREACH_METHODS.has(member)
+        && !extraMethods.has(member)) return false
+  }
+  return true
+}
+
+/**
+ * 检查 `ForEach-Object` 的脚本块是否只包含 `$_` 属性和只读字符串方法。
+ *
+ * 这不是完整 PowerShell 表达式解析器；它只接受在常见只读管道中可证明安全的
+ * 窄子集。任何命令调用（除 Get-Location）、成员删除/移动方法、管道和语句分隔
+ * 都会让整条命令退回人工。
+ */
+export function isSafeForEachArguments(args: string[]): boolean {
+  const first = args[0] ?? ''
+  if (!isSafeMemberChain(first)) return false
+  for (const arg of args.slice(1)) {
+    if (/[;|&<>]/.test(arg)) return false
+    if (/^[A-Za-z][A-Za-z0-9_-]*$/.test(arg)) {
+      if (!SAFE_FOREACH_COMMANDS.has(arg.toLowerCase())) return false
+      continue
+    }
+    if (/^\$/.test(arg) && !/^\$_(?:\.|$)/i.test(arg)) return false
+    if (/^[A-Za-z_][A-Za-z0-9_]*::/.test(arg)) return false
+  }
+  return true
+}
+
+/**
+ * 检查 `Where-Object` 的简化语法或脚本块谓词。
+ *
+ * 脚本块只允许 `$_` 只读成员、比较/逻辑运算符、字面量，以及 Get-Date/Get-Location
+ * 这两个只读命令；简化语法只允许「属性 运算符 字面量」这类无副作用参数。
+ */
+export function isSafeWhereArguments(args: string[]): boolean {
+  if (args.length === 0) return false
+  const first = args[0] ?? ''
+  const scriptStyle = /^\$_(?:\.|$)/i.test(first)
+  if (!scriptStyle) {
+    // 简化语法：必须有属性名、比较运算符和值；不能有脚本块/变量/管道。
+    // 也接受 `-Property Name -Like '*.cpp'` 这种显式写法。
+    const offset = (args[0] ?? '').toLowerCase() === '-property' ? 1 : 0
+    if (args.length < offset + 3 || !SAFE_WHERE_OPERATORS.has(args[offset + 1]?.toLowerCase() ?? '')) return false
+    return args.slice(offset).every((arg) => !/[$`{};|&<>]/.test(arg))
+  }
+  if (!isSafeMemberChain(first, SAFE_WHERE_DATE_METHODS)) return false
+  for (const arg of args.slice(1)) {
+    const lower = arg.toLowerCase()
+    if (SAFE_WHERE_OPERATORS.has(lower)) continue
+    if (/^\$_(?:\.|$)/i.test(arg)) {
+      if (!isSafeMemberChain(arg, SAFE_WHERE_DATE_METHODS)) return false
+      continue
+    }
+    if (SAFE_WHERE_COMMANDS.has(lower)) continue
+    if (/^\$/.test(arg)) return false
+    // 形如 Remove-Item / Test-Path 的命令名必须显式出现在只读白名单里。
+    if (/^[A-Za-z][A-Za-z0-9]*-[A-Za-z][A-Za-z0-9-]*$/.test(arg) && !SAFE_WHERE_COMMANDS.has(lower)) return false
+    if (/[;|&<>{}`]/.test(arg)) return false
+  }
+  return true
+}
+
+/** 只读 PowerShell 管道：命令都在白名单内，且非动态语句的参数是字面量。 */
+function isSafeReadOnlyPowerShell(parsed: { statements: Array<{ program: string | null; args: string[] }>; parseErrors?: string[]; invokesShell?: boolean; modifiesEnvironment?: boolean; requiresNetwork?: boolean }): boolean {
+  if (parsed.invokesShell === true || parsed.modifiesEnvironment === true || parsed.requiresNetwork === true) return false
+  if (!Array.isArray(parsed.statements) || parsed.statements.length === 0) return false
+  const allowedErrors = new Set(['separator', 'pipe', 'chain', 'script-block', 'variable', 'parenthesis', 'expression'])
+  if ((parsed.parseErrors ?? []).some((code) => !allowedErrors.has(String(code)))) return false
+  for (const statement of parsed.statements) {
+    const program = normaliseExecutable(statement.program)
+    if (program === null || !POWERSHELL_PIPELINE_PROGRAMS.has(program) && !POWERSHELL_SEARCH_PROGRAMS.has(program)) return false
+    if (program === 'foreach-object' || program === '%') {
+      if (!isSafeForEachArguments(statement.args)) return false
+      continue
+    }
+    if (program === 'where-object' || program === '?') {
+      if (!isSafeWhereArguments(statement.args)) return false
+      continue
+    }
+    if (statement.args.some((arg) => /[$`(){}]/.test(arg))) return false
+  }
+  return true
 }
 
 /**
@@ -474,6 +606,35 @@ function classifyNode({ args }: AdapterInput): AdapterOutcome {
   return result({ subcommand: null, operations: [OPERATION.UNKNOWN] })
 }
 
+/** 只读管道聚合/输出命令：没有文件目标。 */
+function classifyPipelineInfo(_input: AdapterInput): AdapterOutcome {
+  return result({ subcommand: null, operations: [OPERATION.TOOL_INFO] })
+}
+
+/** `ForEach-Object` 只有窄只读表达式白名单才按 tool-info 处理。 */
+function classifyForEachObject({ args }: AdapterInput): AdapterOutcome {
+  if (isSafeForEachArguments(args)) {
+    return result({ subcommand: null, operations: [OPERATION.TOOL_INFO] })
+  }
+  return result({
+    subcommand: null,
+    operations: [OPERATION.UNKNOWN],
+    warnings: ['ForEach-Object 脚本块不是受支持的只读表达式。'],
+  })
+}
+
+/** `Where-Object` 的简化语法/只读谓词按 tool-info 处理。 */
+function classifyWhereObject({ args }: AdapterInput): AdapterOutcome {
+  if (isSafeWhereArguments(args)) {
+    return result({ subcommand: null, operations: [OPERATION.TOOL_INFO] })
+  }
+  return result({
+    subcommand: null,
+    operations: [OPERATION.UNKNOWN],
+    warnings: ['Where-Object 谓词不是受支持的只读表达式。'],
+  })
+}
+
 /** 适配器表：程序名到适配器的映射，认不出的程序会落到未知操作。 */
 const ADAPTER_TABLE: Record<string, AdapterFn> = {
   git: classifyGit,
@@ -555,6 +716,51 @@ const ADAPTER_TABLE: Record<string, AdapterFn> = {
   gci: classifyPowerShell,
   ls: classifyPowerShell,
   dir: classifyPowerShell,
+  'select-object': classifyPipelineInfo,
+  select: classifyPipelineInfo,
+  'write-output': classifyPipelineInfo,
+  write: classifyPipelineInfo,
+  echo: classifyPipelineInfo,
+  'get-location': classifyPipelineInfo,
+  gl: classifyPipelineInfo,
+  pwd: classifyPipelineInfo,
+  'foreach-object': classifyForEachObject,
+  '%': classifyForEachObject,
+  'where-object': classifyWhereObject,
+  '?': classifyWhereObject,
+  'sort-object': classifyPipelineInfo,
+  sort: classifyPipelineInfo,
+  'measure-object': classifyPipelineInfo,
+  measure: classifyPipelineInfo,
+  'group-object': classifyPipelineInfo,
+  group: classifyPipelineInfo,
+  'format-table': classifyPipelineInfo,
+  ft: classifyPipelineInfo,
+  'format-list': classifyPipelineInfo,
+  fl: classifyPipelineInfo,
+  'format-wide': classifyPipelineInfo,
+  'out-string': classifyPipelineInfo,
+  ost: classifyPipelineInfo,
+  'get-command': classifyPipelineInfo,
+  gcm: classifyPipelineInfo,
+  'get-help': classifyPipelineInfo,
+  help: classifyPipelineInfo,
+  man: classifyPipelineInfo,
+  'get-member': classifyPipelineInfo,
+  gm: classifyPipelineInfo,
+  'get-process': classifyPipelineInfo,
+  gps: classifyPipelineInfo,
+  'get-service': classifyPipelineInfo,
+  gsv: classifyPipelineInfo,
+  'get-date': classifyPipelineInfo,
+  date: classifyPipelineInfo,
+  'split-path': classifyPipelineInfo,
+  'join-path': classifyPipelineInfo,
+  'convert-path': classifyPipelineInfo,
+  'get-host': classifyPipelineInfo,
+  'get-culture': classifyPipelineInfo,
+  'get-uiculture': classifyPipelineInfo,
+  'get-timezone': classifyPipelineInfo,
 }
 
 /** 冻结后的适配器表，运行期依然是普通对象。 */

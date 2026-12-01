@@ -128,6 +128,8 @@ export interface Analysis {
   compound: boolean
   /** 含变量、子表达式或非字面量参数时为 true。 */
   dynamic: boolean
+  /** 只读 PowerShell 表达式/管道白名单命中了整条命令。 */
+  safeReadOnly?: boolean
   /** 预计会用到网络时为 true。 */
   requiresNetwork: boolean
   /** 调用会写入受管环境变量时为 true。 */
@@ -631,15 +633,21 @@ function safeCompoundDecision(
   behavior: ProfileBehavior,
 ): PresetOutcome | null {
   const { call, analysis, units } = context
+  const safeReadOnly = analysis.safeReadOnly === true
   if (behavior.allowSafeCompound !== true) return null
-  if (analysis.compound !== true || analysis.dynamic === true || analysis.invokesShell === true) return null
+  if (analysis.compound !== true && !safeReadOnly) return null
+  if (analysis.invokesShell === true) return null
+  if (analysis.dynamic === true && !safeReadOnly) return null
   if (analysis.requiresNetwork === true || analysis.modifiesEnvironment === true) return null
   if (!Array.isArray(analysis.parseErrors)) return null
-  // 只允许语句分隔、管道和链式连接；重定向、变量、子表达式、脚本块等仍需确认。
-  const allowedCodes = new Set(['separator', 'pipe', 'chain'])
+  // 普通复合命令只允许语句分隔、管道和链式连接；只读 PowerShell 表达式
+  // 额外允许脚本块/变量/括号等解析事实，但只限于上面的窄白名单。
+  const allowedCodes = new Set(safeReadOnly
+    ? ['separator', 'pipe', 'chain', 'script-block', 'variable', 'parenthesis', 'expression']
+    : ['separator', 'pipe', 'chain'])
   if (analysis.parseErrors.some((code) => !allowedCodes.has(String(code)))) return null
   if (!Array.isArray(analysis.executables) || analysis.executables.some((identity) => !identity.trusted)) return null
-  if (units.length < 2) return null
+  if (units.length < 2 && !safeReadOnly) return null
 
   const allOperations: string[] = []
   for (const unit of units) {
@@ -662,8 +670,10 @@ function safeCompoundDecision(
 
   return {
     decision: DECISION.ALLOW,
-    reason: REASON.COMPOUND_ALLOW,
-    message: '复合命令的每一段都是本预设允许的本地操作；宿主沙箱仍然生效。',
+    reason: analysis.compound === true ? REASON.COMPOUND_ALLOW : REASON.READ_ONLY_ALLOW,
+    message: analysis.compound === true
+      ? '复合命令的每一段都是本预设允许的本地操作；宿主沙箱仍然生效。'
+      : '这条只读 PowerShell 命令命中保守白名单；宿主沙箱仍然生效。',
     ruleIds: [],
   }
 }

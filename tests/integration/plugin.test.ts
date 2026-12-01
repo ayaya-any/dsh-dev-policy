@@ -835,6 +835,40 @@ test('cmake, cargo and MSVC build/test commands are auto-allowed', () => {
   assert.equal(decideCommand('cmake --install build --prefix C:\\outside').decision, 'deny')
 })
 
+test('read-only PowerShell pipelines are auto-allowed, mutating ForEach blocks are not', () => {
+  const command = String.raw`Get-ChildItem -Directory src | Select-Object Name; Write-Output '---'; Get-ChildItem src -Recurse -Directory | Select-Object -ExpandProperty FullName | ForEach-Object { $_.Replace((Get-Location).Path + '\','') }; Get-ChildItem src\ui\pages,src\models,src\service,src\core -File | Select-Object Directory,Name,Length`
+  assert.equal(decideCommand(command).decision, 'allow')
+  assert.equal(decideCommand(`git log --oneline -15; Write-Output '--- status ---'; git status --short`).decision, 'allow')
+  assert.equal(decideCommand(String.raw`Select-String -Path src\core\ClashController.cpp -Pattern 'subscriptionIntervalHours|maybeAutoUpdateSubscription|updateIntervalHours' -Context 6,14`).decision, 'allow')
+  assert.equal(decideCommand(String.raw`Get-ChildItem build | Select-Object Name,LastWriteTime; Write-Output '--- root files ---'; Get-ChildItem -File | Select-Object Name; Write-Output '--- scripts ---'; Get-ChildItem scripts -File | Select-Object Name`).decision, 'allow')
+  assert.equal(decideCommand(String.raw`Get-ChildItem src | ForEach-Object { Remove-Item $_.FullName }`).decision, 'ask')
+  assert.equal(decideCommand(String.raw`Get-ChildItem src | ForEach-Object { $_.Delete() }`).decision, 'ask')
+
+  for (const readOnly of [
+    String.raw`Get-ChildItem src -Recurse -File | Where-Object { $_.Extension -eq '.cpp' }`,
+    String.raw`Get-ChildItem src | Where-Object Name -like '*.cpp'`,
+    String.raw`Get-ChildItem src | Where-Object -Property Name -Like '*.cpp'`,
+    String.raw`Get-ChildItem src | Sort-Object Name`,
+    String.raw`Get-ChildItem src | Measure-Object -Property Length -Sum`,
+    String.raw`Get-ChildItem src | Group-Object Extension`,
+    String.raw`Get-ChildItem src | Format-Table Name,Length`,
+    String.raw`Get-ChildItem src | Out-String`,
+    `Get-Command cmake`,
+    `Get-Help Get-ChildItem`,
+    String.raw`Split-Path C:\foo\bar.txt -Parent`,
+    String.raw`Join-Path src core`,
+    `Get-Process`,
+    `Get-Date`,
+  ]) {
+    assert.equal(decideCommand(readOnly).decision, 'allow', readOnly)
+  }
+  assert.equal(decideCommand(String.raw`Get-ChildItem src | Where-Object { $_.Delete() }`).decision, 'ask')
+  assert.equal(decideCommand(String.raw`Get-ChildItem src | Where-Object { Remove-Item $_.FullName }`).decision, 'ask')
+  assert.equal(decideCommand(String.raw`Get-ChildItem src | Where-Object { $_.FullName -and (Get-ChildItem src) }`).decision, 'ask')
+  assert.equal(decideCommand(String.raw`Get-ChildItem src | Sort-Object { $_.Name }`).decision, 'ask')
+  assert.equal(decideCommand(String.raw`Get-Process | Stop-Process`).decision, 'ask')
+})
+
 test('node test and workspace scripts are allowed, inline evaluation is not', () => {
   for (const command of [
     'node .dsh-work/tmp/check-decisions.mjs',
