@@ -12,7 +12,8 @@
     "./icon": "./icon.svg"
   },
   "files": [
-    "dist",
+    "dist/src",
+    "dist/client",
     "config",
     "cordis.patch.yml",
     "locale/*.json",

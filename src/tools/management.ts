@@ -269,7 +269,13 @@ function renderValidation(validation: Record<string, any>): string {
     }
   }
 
-  if (validation.trustedRoots?.length) lines.push(`受信任根：${validation.trustedRoots.join(', ')}`)
+  if (validation.workspaceTrusted) {
+    lines.push(`工作区信任：${validation.workspaceRoot}（当前工作区受信任）`)
+  } else if (typeof validation.workspaceRoot === 'string') {
+    lines.push(`工作区信任：未受信任（${validation.workspaceRoot}）`)
+  }
+  if (validation.trustedRoots?.length) lines.push(`额外受信任根：${validation.trustedRoots.join(', ')}`)
+  else if (validation.workspaceTrusted) lines.push('额外受信任根：（无，当前工作区由 trustCurrentWorkspace 信任）')
   else lines.push('受信任根：（无，构建与测试将需要确认）')
   return lines.join('\n')
 }

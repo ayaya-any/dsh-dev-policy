@@ -1025,6 +1025,12 @@ export function createRuntime(options: RuntimeOptions) {
     for (const root of loaded.config?.workspace?.trustedRoots ?? []) {
       pathChecks.push({ path: `受信任根目录：${root}`, ok: true, message: '已配置' })
     }
+    const trustedRoots = loaded.config?.workspace?.trustedRoots ?? []
+    const trustCurrent = loaded.config?.workspace?.trustCurrentWorkspace !== false
+    const workspaceTrusted = trustCurrent || (Array.isArray(trustedRoots)
+      && trustedRoots.some((root: any) => {
+        try { return isWithin(root, workspaceRoot) } catch { return false }
+      }))
     return {
       layers: loaded.layers,
       preset: loaded.config?.profile,
@@ -1038,7 +1044,9 @@ export function createRuntime(options: RuntimeOptions) {
         action: rule.action,
         priority: rule.priority ?? 0,
       })),
-      trustedRoots: loaded.config?.workspace?.trustedRoots ?? [],
+      workspaceRoot,
+      workspaceTrusted,
+      trustedRoots,
       review: reviewStatus(workspaceRoot),
     }
   }

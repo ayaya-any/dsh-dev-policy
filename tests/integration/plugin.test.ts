@@ -1395,6 +1395,7 @@ test('management tools report state without running anything', async () => {
   assert.match(validation, /生效预设：windows-dev/)
   assert.match(validation, /schema：无错误/)
   assert.match(validation, /路径检查：/)
+  assert.match(validation, /工作区信任：/)
   assert.match(validation, /受信任根：/)
   assert.match(validation, new RegExp(WORKSPACE.replace(/\\/g, '\\\\').replace(/:/g, ':')), 'validate 使用调用方会话的工作区')
   assert.equal(host.calls.length, 0, '诊断类工具从不执行命令')
